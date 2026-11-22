@@ -51,6 +51,10 @@ const SUSPICIOUS_RULES: Rule[] = [
     test: (i) => hasFeed(i, "virustotal_suspicious"),
     reason: (i) => `flagged suspicious by ${i.feedSignals.find((s) => s.type === "virustotal_suspicious")?.matchedValue} VirusTotal engines`,
   },
+  {
+    test: (i) => hasFeed(i, "jev_brand_impersonation"),
+    reason: (i) => `hostname looks like brand impersonation (Jev p=${i.feedSignals.find((s) => s.type === "jev_brand_impersonation")?.matchedValue})`,
+  },
   { test: (i) => hasHeuristic(i, "homograph_mixed_script"), reason: () => "hostname mixes character scripts (possible lookalike attack)" },
   { test: (i) => hasHeuristic(i, "ip_literal_host"), reason: () => "destination is a bare IP address, not a domain name" },
   { test: (i) => hasHeuristic(i, "deceptive_subdomain_depth"), reason: () => "unusually deep subdomain nesting (possible brand impersonation)" },

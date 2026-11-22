@@ -18,6 +18,7 @@ import {
 } from "./feeds.ts";
 import { computeVerdict, type Verdict } from "./scorer.ts";
 import { checkVirusTotal } from "./virustotal.ts";
+import { checkJev } from "./jev.ts";
 import { refreshAllFeeds } from "./refresh.ts";
 import { landingHtml, SERVER_CARD_JSON, LINK_HEADER, LLMS_TXT } from "./landing.ts";
 import { VERSION, PROD_ORIGIN } from "./meta.ts";
@@ -86,7 +87,12 @@ interface Env {
   VERDICT_CACHE?: WritableKV;
   VIRUSTOTAL_API_KEY?: string;
   URLHAUS_AUTH_KEY?: string;
+  TYPESAFE_API_KEY?: string;
 }
+
+// Jev P(yes) at or above this flags brand impersonation. High on purpose: a
+// model signal only ever adds SUSPICIOUS, so false positives cost trust.
+const JEV_IMPERSONATION_THRESHOLD = 0.9;
 
 // Shared by check_url and check_text — resolve, clean, heuristically inspect, and
 // check threat feeds for one URL. useVirusTotal defaults true (check_url's
@@ -153,6 +159,15 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     if (vt.degraded) degraded.push(vt.degraded);
     if (vt.malicious > 0) feedSignals.push({ matchedValue: String(vt.malicious), source: "VirusTotal", type: "virustotal_malicious" });
     else if (vt.suspicious > 0) feedSignals.push({ matchedValue: String(vt.suspicious), source: "VirusTotal", type: "virustotal_suspicious" });
+  }
+
+  // Jev runs in batch too (1,200 req/min, ~100ms) — unlike VT. IP hosts carry no brand.
+  if (hostname && !isIpLiteral(hostname)) {
+    const jev = await checkJev(hostname, env.TYPESAFE_API_KEY);
+    if (jev.degraded) degraded.push(jev.degraded);
+    if (jev.impersonation >= JEV_IMPERSONATION_THRESHOLD) {
+      feedSignals.push({ matchedValue: jev.impersonation.toFixed(2), source: "TypeSafe Jev", type: "jev_brand_impersonation" });
+    }
   }
 
   const { verdict, verdictReason } = computeVerdict({
