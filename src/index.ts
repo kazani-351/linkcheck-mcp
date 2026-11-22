@@ -532,8 +532,8 @@ export default {
     }
 
     // Owner = OWNER_TOKEN as a bearer header (the local hook, and the claude.ai
-    // connector's request header). Everyone else gets the same checks minus VirusTotal.
-    if (!isOwner) env = { ...env, VIRUSTOTAL_API_KEY: undefined };
+    // connector's request header). Everyone else gets the same checks minus VirusTotal and Jev (both paid keys).
+    if (!isOwner) env = { ...env, VIRUSTOTAL_API_KEY: undefined, TYPESAFE_API_KEY: undefined };
 
     // Plain-HTTP verdict endpoint — lets a non-MCP client (the local
     // UserPromptSubmit hook in ~/.claude/hooks) get a verdict with a single
