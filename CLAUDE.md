@@ -22,7 +22,7 @@ return a tiered verdict + evidence. Full design in **[SPEC.md](SPEC.md)** — re
 - **Auth:** bearer token checked in the Worker `fetch()` wrapper before the handler. Handler does not verify tokens.
 
 ## Secrets
-- `MCP_BEARER_TOKEN` (+ optional `VIRUSTOTAL_API_KEY`) via `wrangler secret` in prod, `.dev.vars` locally.
+- `MCP_BEARER_TOKEN` (+ optional `VIRUSTOTAL_API_KEY`, `TYPESAFE_API_KEY`) via `wrangler secret` in prod, `.dev.vars` locally.
 - `.dev.vars` / `.env*` / `.mcp.json` are gitignored. Never commit a secret; halt if one appears in a diff.
 
 ## Run / test

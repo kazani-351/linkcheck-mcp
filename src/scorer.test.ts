@@ -141,3 +141,9 @@ test("multiple SUSPICIOUS signals all appear in the reason, verdict stays SUSPIC
   assert.match(r.verdictReason, /http/);
   assert.match(r.verdictReason, /IP address/);
 });
+
+test("Jev brand impersonation -> SUSPICIOUS only, never DANGEROUS", () => {
+  const r = computeVerdict(base({ feedSignals: [{ matchedValue: "0.97", source: "TypeSafe Jev", type: "jev_brand_impersonation" }] }));
+  assert.equal(r.verdict, "SUSPICIOUS");
+  assert.match(r.verdictReason, /brand impersonation \(Jev p=0\.97\)/);
+});
