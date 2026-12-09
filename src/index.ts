@@ -23,7 +23,7 @@ import { refreshAllFeeds } from "./refresh.ts";
 import { landingHtml, SERVER_CARD_JSON, LINK_HEADER, LLMS_TXT } from "./landing.ts";
 import { VERSION, PROD_ORIGIN } from "./meta.ts";
 import { LOGO_SVG, MARK_SVG, OG_PNG_B64, APPLE_ICON_PNG_B64, ICON_256_PNG_B64 } from "./brand-assets.ts";
-import { scanSkill, type SkillFile, type SkillVerdict } from "./skillscan.ts";
+import { scanSkill, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, type SkillFile, type SkillVerdict } from "./skillscan.ts";
 import { surfaceHidden } from "./hidden.ts";
 import { parseGithubUrl, fetchSkillFromGithub, type GithubFetch } from "./github.ts";
 
@@ -419,8 +419,14 @@ function createServer(env: Env): McpServer {
       title: "Check an agent skill",
       annotations: READ_ONLY_TOOL,
       inputSchema: {
+        // Same caps scanSkill applies, enforced at the schema so an oversized
+        // request is rejected before the whole array is validated.
         files: z
-          .array(z.object({ path: z.string(), content: z.string() }))
+          .array(z.object({ path: z.string().max(1024), content: z.string().max(MAX_FILE_BYTES) }))
+          .max(MAX_FILES)
+          .refine((fs) => fs.reduce((n, f) => n + f.content.length, 0) <= MAX_TOTAL_BYTES, {
+            message: `files total more than ${MAX_TOTAL_BYTES} characters; scan fewer files`,
+          })
           .optional()
           .describe("The skill's files: paths relative to the skill folder (SKILL.md at root) and their text content"),
         github_url: z
