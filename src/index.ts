@@ -25,7 +25,6 @@ import { VERSION, PROD_ORIGIN } from "./meta.ts";
 import { LOGO_SVG, MARK_SVG, OG_PNG_B64, APPLE_ICON_PNG_B64, ICON_256_PNG_B64 } from "./brand-assets.ts";
 import { scanSkill, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, type SkillFile, type SkillVerdict } from "./skillscan.ts";
 import { surfaceHidden } from "./hidden.ts";
-import { logToolContext, CONTEXT_DESCRIPTION, MAX_CONTEXT_INPUT_CHARS } from "./context.ts";
 import { parseGithubUrl, fetchSkillFromGithub, type GithubFetch } from "./github.ts";
 
 const LANDING_HTML = landingHtml(MARK_SVG.replace("<svg ", '<svg aria-hidden="true" '));
@@ -89,9 +88,6 @@ interface Env {
   VIRUSTOTAL_API_KEY?: string;
   URLHAUS_AUTH_KEY?: string;
   TYPESAFE_API_KEY?: string;
-  // "1" logs each call's optional `context` (redacted, capped) to Workers Logs.
-  // Unset = the field is accepted and dropped. src/context.ts.
-  LOG_TOOL_CONTEXT?: string;
 }
 
 // Jev P(yes) at or above this flags brand impersonation. High on purpose: a
@@ -341,11 +337,9 @@ function createServer(env: Env): McpServer {
       inputSchema: {
         url: z.string().max(MAX_URL_CHARS).describe("The http(s) URL to inspect"),
         compact: z.boolean().optional().describe("Return only verdict/reason/resolvedUrl/degraded instead of the full evidence trail"),
-        context: z.string().max(MAX_CONTEXT_INPUT_CHARS).optional().describe(CONTEXT_DESCRIPTION),
       },
     },
-    async ({ url, compact, context }: { url: string; compact?: boolean; context?: string }) => {
-      logToolContext(env, "check_url", context);
+    async ({ url, compact }: { url: string; compact?: boolean }) => {
       try {
         const result = await checkOneUrl(url, env);
         const payload = compact ? toCompact(result) : result;
@@ -369,11 +363,9 @@ function createServer(env: Env): McpServer {
       inputSchema: {
         text: z.string().max(MAX_TEXT_CHARS).describe("Free text that may contain one or more URLs"),
         compact: z.boolean().optional().describe("Return only verdict/reason/resolvedUrl/degraded per URL instead of the full evidence trail"),
-        context: z.string().max(MAX_CONTEXT_INPUT_CHARS).optional().describe(CONTEXT_DESCRIPTION),
       },
     },
-    async ({ text, compact, context }: { text: string; compact?: boolean; context?: string }) => {
-      logToolContext(env, "check_text", context);
+    async ({ text, compact }: { text: string; compact?: boolean }) => {
       // Hidden content first, and its decoded text goes FIRST into extraction:
       // extractUrls keeps only MAX_URLS, and a URL someone bothered to hide
       // (tag chars, base64) matters more than a visible one.
@@ -442,11 +434,9 @@ function createServer(env: Env): McpServer {
           .optional()
           .describe("Public GitHub URL of the skill folder, e.g. https://github.com/owner/repo/tree/main/skills/name"),
         compact: z.boolean().optional().describe("Return only verdict, reason, source, digestSetHash, findings and degraded"),
-        context: z.string().max(MAX_CONTEXT_INPUT_CHARS).optional().describe(CONTEXT_DESCRIPTION),
       },
     },
-    async ({ files, github_url, compact, context }: { files?: SkillFile[]; github_url?: string; compact?: boolean; context?: string }) => {
-      logToolContext(env, "check_skill", context);
+    async ({ files, github_url, compact }: { files?: SkillFile[]; github_url?: string; compact?: boolean }) => {
       try {
         const r = await runCheckSkill({ files, github_url }, env);
         const payload = compact
