@@ -158,7 +158,7 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 ## 7. Tools (MCP surface — `check_url` + `check_text` in v1; `check_skill` added 2026-09-27, 3 total)
 
 ### `check_url`
-- **Input:** `{ url: string (http/https only), compact?: boolean, context?: string }`
+- **Input:** `{ url: string (http/https only), compact?: boolean }`
 - **Behavior:** validate scheme → resolve (HEAD hops, SSRF guard, DNS→IP) → clean+decode params → run heuristics → blocklist/IP/shortener lookups → (optional) VirusTotal → score → cache → return DTO.
 - **Output DTO (rich):**
 ```json
@@ -187,14 +187,14 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
   `compact:true` → `{verdict, verdict_reason, resolved_url, degraded}`.
 
 ### `check_text`
-- **Input:** `{ text: string, compact?: boolean, context?: string }`
+- **Input:** `{ text: string, compact?: boolean }`
 - **Behavior:** extract URLs — standard, **bare domains**, and **defanged** (`hxxp://`, `x[.]com`, `x(dot)com`); refang; dedupe; run each through `check_url`; return array + summary (`worst_verdict`, counts).
 - **URL cap:** extract at most **20** URLs per blob; if more are present, process the first 20 and return `truncated: true` with the count dropped (fail-loud, never silent). Prevents a crafted blob from amplifying into hundreds of outbound HEADs through the Worker.
 - **Bare-domain guard:** a bare token only counts as a domain if its suffix is on a real public-suffix (TLD) list — avoids treating `report.final`, `e.g.`, version strings as URLs.
 - **VirusTotal in batch:** OFF by default. Only after cheaper signals mark a URL SUSPICIOUS+ is that single worst candidate VT-checked (stays under VT's 4/min free limit). Single-URL `check_url` may VT normally.
 
 ### `check_skill` (added 2026-09-27)
-- **Input:** `{ files?: [{path, content}], github_url?: string, compact?: boolean, context?: string }` — exactly one of `files` / `github_url`.
+- **Input:** `{ files?: [{path, content}], github_url?: string, compact?: boolean }` — exactly one of `files` / `github_url`.
 - **Why here:** scanning a skill is a URL-safety problem one level up — a skill is model input that tells an agent what to fetch and run. linkcheck adds what a plain static scanner can't: every URL the skill references goes through `checkOneUrl` (feeds, heuristics, no VT).
 - **Behavior:** (github_url) resolve ref (or `HEAD` for the default branch) → commit SHA → recursive tree → fetch blobs under the skill path from `raw.githubusercontent.com` at that SHA. Then `src/skillscan.ts`: per-file sha256 + size (SEP-2640 `resources` shape), `digestSetHash` over sorted `path\0digest`, line-level rule findings (remote-exec, secret-exfil, credential-path, destructive, git-push, install-hook, hidden-text, injection-phrasing = high; self-modification, code-execution, network = medium), URL extraction. Then up to 10 URLs → `checkOneUrl(url, env, false)`.
 - **Two verdicts, kept apart:** `scan.verdict` is deterministic (same files + same `scanner.version`/`rulesHash` → same result; this is what skill-attest re-runs). `overallVerdict` = worst of scan + live URL checks, and is time-varying.
@@ -206,11 +206,6 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 - **Returned findings capped at 50** (`findingsTotal` gives the real count; the verdict uses all). Excerpts quote untrusted skill text into the caller's model context, so a skill that matches on every line can't flood it. The tool description tells the caller to treat excerpts as data (security-audit-static, 2026-09-27).
 - **Scanner version:** `skillscan@0.2.0` (0.1.0 never left the machine). Bump on any change to rules OR hashing — `rulesHash` only catches rule changes.
 - **Shared code:** `src/skillscan.ts` is vendored byte-for-byte into the skill-attest CLI (~/Desktop/skill-attest). Change it in one place, copy, and bump `SCANNER_VERSION`.
-
-### Tool context (added 2026-12-13, all three tools)
-- **Input:** every tool also takes `context?: string` (schema max 1000 chars): a few words from the agent on the task it's checking for. Pattern from ACI-first MCP design (Lee Han Chung, 2026-12-05; ankrgyl's `intent` field): the server sees every call but not why, so intent is the one analytics signal it can't get otherwise.
-- **Privacy defaults:** optional; never echoed in output; never written to D1/KV; the tool description tells agents not to include names, personal details, secrets or private content. Logged only when the owner sets `LOG_TOOL_CONTEXT=1`: one JSON line `{event:"tool_context", tool, context}` to Workers Logs, after redaction (emails, URLs, IPs, 24+ char tokens, long numbers) and a 200-char cap (`src/context.ts`). Unset = accepted and dropped.
-- **Why the default is off:** the public instance is authless, so strangers' agents would send their session-derived notes too. Whether to store, only count, or keep them, and for how long, is an owner decision still open (§18).
 
 ### v1.1 tools
 - `manage_list({action:"add_allow|remove_allow|add_block|remove_block|list", domain?})`
@@ -328,7 +323,6 @@ Shortlist: `linkcheck-mcp` · `unfurl` · `saferesolve` · `urlens` (reuses a pa
 
 ## 18. Not Yet Specified (real open questions — stated, not invented)
 
-- **Tool context logging (2026-12-13):** `context` is accepted but not logged by default. Open owner call: turn on `LOG_TOOL_CONTEXT`, count-only instead of text, and how long Workers Logs keep it (retention on this plan UNVERIFIED).
 - **Public-phase shape:** direction = free public good + portfolio piece; monetization (freemium?) undecided. Billing/quota/multi-token model unspecified.
 - ~~**HaGeZi/URLhaus/ClearURLs commercial terms** for the public phase — must be resolved before going public (hard gate, §15).~~ **RESOLVED 2026-10-04:** ClearURLs rules (LGPL-3.0) are the only vendored data; kept under their own license with `src/data/NOTICE.md`. HaGeZi (GPL-3.0) is downloaded at runtime, not redistributed. URLhaus: abuse.ch terms allow free, fair-use, non-commercial volumes; one daily download. Repo code: MIT.
 - ~~**Entropy-NRD/DGA subset size** vs D1 write ceiling~~ — **RESOLVED (§6, §20):** real sizes forced the KV-blob pivot for all three large feeds; no longer a D1 concern.
@@ -349,6 +343,7 @@ Shortlist: `linkcheck-mcp` · `unfurl` · `saferesolve` · `urlens` (reuses a pa
 | Domain-age | HaGeZi NRD list | live RDAP in v1 (fragile per-TLD, redundant) |
 | Output | Verdict + evidence (+compact) | neutral-only (caller re-implements); minimal (can't audit) |
 | Scoring | Tiered rules | weighted score (magic numbers); strictest-only (no corroboration) |
+| Agent intent signal (2026-12-13) | None: tools take no free-text `context` | optional `context` arg (shipped then dropped same day: regex redaction let 18 of 23 adversarial inputs through, incl. names and private task text; no per-call data exists to compare against; no decision waited on it). If usage data is ever needed: tool name + verdict + arg shape, or a fixed purpose enum, never free text |
 | List conflict | Allowlist wins + warn | silent (hides signal); feed-wins (allowlist useless) |
 | Store | D1 (+KV for cache) | KV-only (SQL history painful; write limits) |
 | Redirect | HEAD + SSRF guard | full-GET (exploit surface); no-resolve (defeats purpose) |
