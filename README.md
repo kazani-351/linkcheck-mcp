@@ -50,8 +50,8 @@ Public checks use the threat feeds and structural checks. VirusTotal is reserved
 
 ## Tools
 
-- **`check_url(url, compact?, context?)`**: one link in, a verdict out, with the redirect chain, removed trackers, and every feed hit. `compact: true` returns just `{verdict, verdictReason, resolvedUrl, degraded}`.
-- **`check_text(text, compact?, context?)`**: finds every link in an email, message or page (including defanged ones like `hxxp://evil[.]com`), checks each, and returns a `worstVerdict`. It also surfaces text hidden from a human reader: Unicode tag text, zero-width characters, sentences in `id` attributes and base64 text as strong signals, and HTML comments and hidden elements as weak ones.
+- **`check_url(url, compact?)`**: one link in, a verdict out, with the redirect chain, removed trackers, and every feed hit. `compact: true` returns just `{verdict, verdictReason, resolvedUrl, degraded}`.
+- **`check_text(text, compact?)`**: finds every link in an email, message or page (including defanged ones like `hxxp://evil[.]com`), checks each, and returns a `worstVerdict`. It also surfaces text hidden from a human reader: Unicode tag text, zero-width characters, sentences in `id` attributes and base64 text as strong signals, and HTML comments and hidden elements as weak ones.
 - **`check_skill(files | github_url)`**: scans an agent skill before you install it. It flags risky patterns in the files, pins GitHub sources to a commit, and checks every link inside. The best verdict is `NO_FLAGS`, never `SAFE`.
 
 Inspired by the Android app [URLCheck](https://github.com/TrianguloY/URLCheck), reshaped for an AI agent instead of a human tap.
@@ -61,7 +61,6 @@ Inspired by the Android app [URLCheck](https://github.com/TrianguloY/URLCheck), 
 - `GET /health` — per-feed `last_status` / `last_refresh`.
 - `GET /.well-known/mcp/server-card.json` — machine-readable server descriptor for MCP discovery.
 - `POST /mcp` — the MCP transport.
-- Every tool takes an optional `context`: a few words on why the agent is checking. It is never echoed or stored; the server owner can turn on redacted logging of it (`LOG_TOOL_CONTEXT=1`) to learn how agents use the tools. Don't put personal data in it.
 - `POST /check` — plain-HTTP verdict (`{url, compact?}`) for non-MCP clients, e.g. a shell pre-flight hook that checks links before an agent acts on them. Same logic as `check_url`.
 
 ## Stack
