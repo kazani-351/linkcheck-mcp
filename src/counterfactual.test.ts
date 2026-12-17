@@ -117,3 +117,12 @@ test("crafted flag-token lines scan fast", async () => {
   }
 });
 
+
+// secret-exfil used to search forward from every read command (~0.9 s per crafted 500 KB line).
+test("crafted read-secret-send lines scan fast", async () => {
+  for (const unit of ["cat TOKEN ", "TOKEN ", "cat TOKEN x "]) {
+    const t = performance.now();
+    await scanSkill([{ path: "SKILL.md", content: "---\nname: t\ndescription: t\n---\n" + unit.repeat(Math.floor(500_000 / unit.length)) }]);
+    assert.ok(performance.now() - t < 1000, `took ${(performance.now() - t).toFixed(0)} ms on ${unit}`);
+  }
+});
