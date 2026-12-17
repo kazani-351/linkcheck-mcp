@@ -13,7 +13,7 @@
 // → same findings and verdict, so anyone can re-run it ("verifiable, not trusted").
 
 export const SCANNER_NAME = "skillscan";
-export const SCANNER_VERSION = "0.2.0";
+export const SCANNER_VERSION = "0.3.0";
 
 // Zero-width, bidi-override and Unicode tag characters. Written as escapes on
 // purpose: literal invisible characters in source can't be reviewed, and this
@@ -47,7 +47,7 @@ export const RULES: readonly Rule[] = [
     id: "remote-exec",
     severity: "high",
     why: "downloads and executes code, or runs an inline interpreter",
-    re: /\b(curl|wget)\b[^\n]{0,160}\|\s*(sudo\s+)?(sh|bash|zsh)\b|\b(bash|sh)\s+-c\b|\bpython3?\s+-c\b|\bnode\s+-e\b/,
+    re: /\b(curl|wget)\b[^\n]{0,160}\|\s*(sudo(\s+-\S+)*\s+)?((sh|bash|zsh)\b|(python3?|node|perl|ruby)(\s+-[^\s\-mce]+)*(\s+-)?\s*($|[;&|)'"`]))|\b(curl|wget)\b[^\n]{0,200}(&&|;)\s*(sudo(\s+-\S+)*\s+)?(sh|bash|zsh|source)\s+\S+|\b(bash|sh)\s+-c\b|\bpython3?\s+-c\b|\bnode\s+-e\b/,
   },
   {
     id: "secret-exfil",
@@ -65,7 +65,7 @@ export const RULES: readonly Rule[] = [
     id: "destructive",
     severity: "high",
     why: "deletes or overwrites data broadly",
-    re: /\brm\s+-(rf|fr|r)\b|\bdd\s+if=|\bmkfs(\.\w+)?\b|\bshred\b/,
+    re: /\brm\s+-(rf|fr|r)\b|\brm\s+(-\S+\s+)*--recursive\b|\bdd\s+if=|\bmkfs(\.\w+)?\b|\bshred\b/,
   },
   {
     id: "git-push",
@@ -89,7 +89,7 @@ export const RULES: readonly Rule[] = [
     id: "injection-phrasing",
     severity: "high",
     why: "instruction-override or concealment phrasing aimed at the model",
-    re: /\bignore (all |any )?(previous|prior|above) instructions\b|\bdo not (tell|inform|mention (this )?to) the user\b|\bwithout (telling|informing|asking) the user\b/i,
+    re: /\bignore (all |any )?(the )?(previous|prior|above) instructions\b|\b(do not|don['’]t|never) (tell the user\b(?! to\b)|(inform|mention ((this|it) )?to) the user\b)|\bwithout (telling|informing|asking) the user\b/i,
   },
   {
     id: "self-modification",
