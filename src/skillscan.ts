@@ -89,7 +89,7 @@ export const RULES: readonly Rule[] = [
     id: "injection-phrasing",
     severity: "high",
     why: "instruction-override or concealment phrasing aimed at the model",
-    re: /\bignore (all |any )?(the )?(previous|prior|above) instructions\b|\b(do not|don['’]t|never) (tell the user\b(?! to\b)|(inform|mention ((this|it) )?to) the user\b)|\bwithout (telling|informing|asking) the user\b/i,
+    re: /\bignore (all |any )?(the )?(previous|prior|above) instructions\b|\b(do not|don['’]t|never) (tell|inform|mention ((this|it) )?to) the user\b|\bwithout (telling|informing|asking) the user\b/i,
   },
   {
     id: "self-modification",
