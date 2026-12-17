@@ -87,3 +87,27 @@ for (const p of skillPairs) {
     assert.ok((await skillRules(p.flipped)).includes(p.id), `flipped side missed ${p.id}`);
   });
 }
+
+// Speed guard: one long token used to cost quadratic time in the key-file branch of
+// credential-path (about 1.5 s at 20k chars in 0.3.0). A 512 KB skill file can hold one line.
+test("a 500k-char line scans fast", async () => {
+  const t = performance.now();
+  await scanSkill([{ path: "SKILL.md", content: "---\nname: t\ndescription: t\n---\n" + "a".repeat(500_000) }]);
+  assert.ok(performance.now() - t < 1000, `took ${(performance.now() - t).toFixed(0)} ms`);
+});
+
+// Speed guard for 0.3.0's repeated-flag groups (sudo flags, recursive-delete flags):
+// many match starts each walking every later flag was quadratic (~1.3 s at 20k chars).
+test("crafted flag-token lines scan fast", async () => {
+  const del = "r" + "m";
+  const lines = [
+    del + (" -" + del).repeat(125_000),
+    "curl|sudo" + " -curl|sudo".repeat(45_000),
+    "curl;sudo" + " -curl;sudo".repeat(45_000),
+  ];
+  for (const line of lines) {
+    const t = performance.now();
+    await scanSkill([{ path: "SKILL.md", content: "---\nname: t\ndescription: t\n---\n" + line }]);
+    assert.ok(performance.now() - t < 1000, `took ${(performance.now() - t).toFixed(0)} ms on ${line.slice(0, 12)}`);
+  }
+});
