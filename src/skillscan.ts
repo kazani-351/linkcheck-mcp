@@ -47,7 +47,7 @@ export const RULES: readonly Rule[] = [
     id: "remote-exec",
     severity: "high",
     why: "downloads and executes code, or runs an inline interpreter",
-    re: /\b(curl|wget)\b[^\n]{0,160}\|\s*(sudo(\s+-\S+){0,8}\s+)?((sh|bash|zsh)\b|(python3?|node|perl|ruby)(\s+-[^\s\-mce]+)*(\s+-)?\s*($|[;&|)'"`]))|\b(curl|wget)\b[^\n]{0,200}(&&|;)\s*(sudo(\s+-\S+){0,8}\s+)?(sh|bash|zsh|source)\s+\S+|\b(bash|sh)\s+-c\b|\bpython3?\s+-c\b|\bnode\s+-e\b/,
+    re: /\b(curl|wget)\b[^\n]{0,160}\|\s*(sudo\b[^|;&\n]*?\s)?((sh|bash|zsh)\b|(python3?|node|perl|ruby)(\s+-[^\s\-mce]+)*(\s+-)?\s*($|[;&|)'"`]))|\b(curl|wget)\b[^\n]{0,200}(&&|;)\s*(sudo\b[^|;&\n]*?\s)?(sh|bash|zsh|source)\s+\S+|\b(bash|sh)\s+-c\b|\bpython3?\s+-c\b|\bnode\s+-e\b/,
   },
   {
     id: "secret-exfil",
@@ -65,7 +65,7 @@ export const RULES: readonly Rule[] = [
     id: "destructive",
     severity: "high",
     why: "deletes or overwrites data broadly",
-    re: /\brm\s+-(rf|fr|r)\b|\brm\s+(-\S+\s+){0,8}--recursive\b|\bdd\s+if=|\bmkfs(\.\w+)?\b|\bshred\b/,
+    re: /\brm\s+-(rf|fr|r)\b|(?:^|[|;&])(?=[^|;&\n]*\brm\s)[^|;&\n]*\s--recursive\b|\bdd\s+if=|\bmkfs(\.\w+)?\b|\bshred\b/,
   },
   {
     id: "git-push",
