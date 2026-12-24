@@ -255,22 +255,22 @@ async function postCheck(url: string, env: ReturnType<typeof fakeEnv>) {
 
 // The production-shaped AC1 case: the refresh kept failing, but yesterday's blob
 // is still in KV, so the lookup itself works. Age of the last good refresh decides.
-test("/check is not SAFE when an old blob is still there but the last good refresh is over 48h old", async () => {
+test("/check is not SAFE when an old blob is still there but the last good refresh is over 50h old", async () => {
   const pages = { "https://clean.example/": new Response(null, { status: 200 }) };
   await withFakeWeb(pages, async () => {
     _resetBlobCacheForTests();
-    const stale = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 49 * HOUR }));
+    const stale = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 51 * HOUR }));
     const r = await postCheck("https://clean.example/", stale);
     assert.notEqual(r.verdict, "SAFE");
-    assert.ok(r.degraded.some((d) => /^URLhaus feed stale \(last good refresh 49h ago\)/.test(d)), JSON.stringify(r.degraded));
+    assert.ok(r.degraded.some((d) => /^URLhaus feed stale \(last good refresh 51h ago\)/.test(d)), JSON.stringify(r.degraded));
   });
 });
 
-test("/check stays SAFE inside the 48h window, and a cron that stopped running is caught too", async () => {
+test("/check stays SAFE after one failed day (up to 50h), and a cron that stopped running is caught too", async () => {
   const pages = { "https://clean.example/": new Response(null, { status: 200 }) };
   await withFakeWeb(pages, async () => {
     _resetBlobCacheForTests();
-    const recent = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 47 * HOUR }));
+    const recent = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 49 * HOUR }));
     assert.equal((await postCheck("https://clean.example/", recent)).verdict, "SAFE");
 
     // No failure recorded at all — the cron just never ran — and the status still says ok.
@@ -285,7 +285,7 @@ test("/check stays SAFE inside the 48h window, and a cron that stopped running i
   });
 });
 
-test("/health says degraded when a feed's last good refresh is over 48h old, even with status ok", async () => {
+test("/health says degraded when a feed's last good refresh is over 50h old, even with status ok", async () => {
   const env = fakeEnv(freshMeta({ source: "HaGeZi-TIF-ips", last_status: "ok", last_ok: Date.now() - 72 * HOUR }));
   const body = await (await worker.fetch(new Request("http://localhost/health"), env, ctx)).json() as { status: string; stale: string[] };
   assert.equal(body.status, "degraded");

@@ -57,10 +57,11 @@ const flaggedBy = (url, want, reason) => async () => {
 
 await Promise.all([
   step("threat lists are fresh and not empty", async () => {
-    const { feeds } = await (await request("/health")).json();
+    const { status, feeds, stale, blobs } = await (await request("/health")).json();
+    if (status !== "ok") return `health is ${status}: ${JSON.stringify({ stale, blobs }).slice(0, 200)}`;
     if (!Array.isArray(feeds) || feeds.length !== 6) return `expected 6 lists, got ${JSON.stringify(feeds).slice(0, 120)}`;
     return feeds
-      .filter((f) => f.last_status !== "ok" || !f.entry_count || Date.now() - f.last_refresh > 48 * HOUR)
+      .filter((f) => f.last_status !== "ok" || !f.entry_count || Date.now() - f.last_refresh > 50 * HOUR)
       .map((f) => `${f.source} ${f.last_status}, ${f.entry_count} entries, ${Math.round((Date.now() - f.last_refresh) / HOUR)} h old`)
       .join("; ");
   }),

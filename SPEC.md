@@ -136,7 +136,7 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 - `feed_domains(domain TEXT PRIMARY KEY, source TEXT)` — **HaGeZi URL-Shortener domains only** (9,815 rows). *(Originally drafted to also hold TIF/NRD — moved out once real sizes were known; see Tier 2.)*
 - ~~`feed_urls_exact`~~ — URLhaus moved to KV blob `feed:urlhaus` (2026-10-25): the `recent.csv` switch grew it to 60K+ URLs, and its first diff used 76% of the 100K/day row-write budget. Table left in place, unread.
 - `feed_tlds(tld TEXT PRIMARY KEY, source TEXT)` — HaGeZi Most-Abused-TLDs (445 rows). New table, not in the original draft — abused-TLD is a suffix match, a different shape than domain matching.
-- `feed_meta(source TEXT PRIMARY KEY, last_refresh INTEGER, last_status TEXT, entry_count INTEGER)` — freshness + observability, covers **all six** feeds (both tiers), surfaced at `/health`.
+- `feed_meta(source TEXT PRIMARY KEY, last_refresh INTEGER, last_status TEXT, entry_count INTEGER, last_ok INTEGER)` — freshness + observability, covers **all six** feeds (both tiers), surfaced at `/health`. `last_refresh` is the last attempt; `last_ok` is the last success (migration 0004).
 - ~~`feed_ips`~~ — dropped (migration 0003); superseded by Tier 2.
 - **v1.1:** `allowlist(domain, note)`, `blocklist(domain, note)`, `history(id, resolved_url_or_redacted, verdict, ts)`.
 
@@ -235,8 +235,8 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 - **Non-HTTP scheme** (`ftp:`, `mailto:`): rejected with clear error. `javascript:`/`data:` → flagged DANGEROUS (not a fetch).
 - **Private/internal IP target** (SSRF attempt): resolution refused → `SUSPICIOUS` (`degraded: target resolves to private range`). Never fetched.
 - **Allowlisted but feed-listed** (v1.1): `SAFE` + loud warning note (allowlist wins, conflict surfaced).
-- **Feed stale (cron failed):** serve last-good + `feed_ages` shows age; verdict may downgrade to include `degraded`.
-- **Cold start (fresh deploy, D1 empty):** manual seed run post-deploy; until populated, checks return `degraded: feeds not yet loaded` — never false `SAFE`.
+- **Feed stale (cron failed):** serve last-good. Once a list's last good refresh is over **50 h** old (one failed day plus margin), every check adds it to `degraded`, so the verdict is at least `SUSPICIOUS`. A download that is empty or isn't a list counts as a failed refresh. (`feed_ages` was never built; `/health` shows the dates.)
+- **Cold start (fresh deploy, D1 empty):** run `POST /admin/refresh-feeds` after the first deploy; until then checks return `degraded` naming each missing list — never false `SAFE`.
 
 ---
 

@@ -16,9 +16,10 @@ const FETCH_TIMEOUT_MS = 30_000;
 // change in 2s and isn't retried. A feed that fails for good is reported as one
 // (feed_meta + console.error).
 const RETRY_DELAY_MS = 2_000;
-// Past this, a feed's data is too old to back a SAFE: the cron is daily, so 48h
-// is two missed refreshes in a row (one failed day keeps yesterday's list in use).
-export const STALE_AFTER_MS = 48 * 60 * 60 * 1000;
+// Past this, a feed's data is too old to back a SAFE. The cron is daily, so one
+// failed day keeps yesterday's list in use for up to 48h plus the time the next
+// refresh takes; the extra 2h covers that. Two failed days in a row go past it.
+export const STALE_AFTER_MS = 50 * 60 * 60 * 1000;
 // D1's real limit is 100 bound parameters per query (verified against docs AND
 // hit live in production — a prior guess of 400 rows/statement, based on
 // vanilla SQLite's much higher 999-variable default, failed for real on

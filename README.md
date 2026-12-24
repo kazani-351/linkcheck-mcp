@@ -58,13 +58,13 @@ Inspired by the Android app [URLCheck](https://github.com/TrianguloY/URLCheck), 
 
 ## Endpoints
 - `GET /` — human landing page (served for `text/html` requests; never shadows the MCP transport on the same origin).
-- `GET /health` — per-feed `last_status` / `last_refresh`.
+- `GET /health` — `status` is `ok`, or `degraded` when a threat list failed to refresh, is too old or can't be read. `feeds` has each list's last refresh, `stale` names lists that are too old, and `blobs` says whether each large list is readable. The HTTP code is 200 either way, so monitor `status`.
 - `GET /.well-known/mcp/server-card.json` — machine-readable server descriptor for MCP discovery.
 - `POST /mcp` — the MCP transport.
 - `POST /check` — plain-HTTP verdict (`{url, compact?}`) for non-MCP clients, e.g. a shell pre-flight hook that checks links before an agent acts on them. Same logic as `check_url`.
 
 ## Stack
-Cloudflare Worker · stateless `createMcpHandler` (MCP SDK v2) · D1 (small feeds) + KV (large feeds + verdict cache) · daily Cron Trigger for feed refresh.
+Cloudflare Worker · stateless `createMcpHandler` (MCP SDK v2) · D1 (small feeds) + KV (large feeds) · daily Cron Trigger for feed refresh.
 
 ## Feed refresh
 Threat feeds refresh daily via a Cloudflare Cron Trigger (`17 6 * * *` UTC). Small feeds (HaGeZi Shortener/Abused-TLD, in D1) are diffed — only added/removed rows are written, chunked to stay under D1's 100-bound-parameter-per-query limit. Large feeds (URLhaus, HaGeZi TIF-domains/TIF-IPs/Entropy-NRD, all in KV) are fully overwritten each refresh — one `PUT` regardless of list size. A failed source doesn't block the others; check `/health` for per-feed `last_status`/`last_refresh`.
@@ -93,16 +93,21 @@ npm run typecheck # tsc --noEmit
    npx wrangler d1 create linkcheck-mcp-feeds
    npx wrangler kv namespace create linkcheck-mcp-cache
    ```
-2. Apply the schema and seed the feeds (see `migrations/*.sql` for schema; feed data is fetched fresh from HaGeZi/URLhaus/ClearURLs upstream sources — see Sources below — and loaded via `wrangler d1 execute --remote --file=...` for the small feeds and `wrangler kv key put --path=... --remote` for the large ones as single blobs).
-3. **Secrets (optional):**
+2. Apply the schema: run each file in `migrations/` in order with `npx wrangler d1 execute linkcheck-mcp-feeds --remote --file=<file>`. The threat lists are loaded in step 5. Don't load them by hand: the server only accepts lists in the format its own refresh writes.
+3. **Secrets.** Only the first is required:
+   - `npx wrangler secret put URLHAUS_AUTH_KEY` is a free Auth-Key from [abuse.ch](https://abuse.ch), used to download the URLhaus list. Without it, every link comes back `SUSPICIOUS`.
    - `npx wrangler secret put VIRUSTOTAL_API_KEY` adds VirusTotal lookups.
-   - `npx wrangler secret put OWNER_TOKEN` decides who gets them. VirusTotal runs **only for the owner**: requests carrying `Authorization: Bearer <OWNER_TOKEN>` (in Claude's Add custom connector dialog: No sign-in, then a request header `authorization` = `Bearer <OWNER_TOKEN>`). Everyone else gets the same checks without VT, and the full result shows `"virusTotalChecked": false`. Without `OWNER_TOKEN`, nobody gets VT and `/admin/refresh-feeds` is refused.
+   - `npx wrangler secret put OWNER_TOKEN` decides who gets them. VirusTotal runs **only for the owner**: requests carrying `Authorization: Bearer <OWNER_TOKEN>` (in Claude's Add custom connector dialog: No sign-in, then a request header `authorization` = `Bearer <OWNER_TOKEN>`). Everyone else gets the same checks without VT, and the full result shows `"virusTotalChecked": false`. Without `OWNER_TOKEN`, nobody gets VT and `/admin/refresh-feeds` is refused, so a new server has no lists until the next daily refresh.
    - `npx wrangler secret put MCP_BEARER_TOKEN` locks the whole server to one token, for a private instance. The public instance leaves it unset. The owner token still passes this lock, but the landing page Try-it box (which sends no token) stops working.
 4. Deploy:
    ```bash
    npx wrangler deploy
    ```
-5. Verify:
+5. Load the threat lists, and check that every result says `ok`. Until this is done, every link comes back `SUSPICIOUS`. Checks can keep saying so for up to 5 minutes after it.
+   ```bash
+   curl -X POST https://<your-worker>.workers.dev/admin/refresh-feeds -H "authorization: Bearer <OWNER_TOKEN>"
+   ```
+6. Verify. `/health` should say `"status": "ok"`:
    ```bash
    curl https://<your-worker>.workers.dev/health
    curl -X POST https://<your-worker>.workers.dev/mcp \
