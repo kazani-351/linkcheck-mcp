@@ -313,6 +313,40 @@ test("URLhaus: a 200 that isn't the export, or has no online rows, is an error a
   }
 });
 
+// A 200 with the wrong body must not replace a good list: every domain that was
+// listed would come back SAFE, with /health still saying ok.
+test("every plain list: an empty download or a web page is an error, and the last good list stays", async () => {
+  const bodies = {
+    empty: "",
+    "comments only": "# Title: x\n# Entries: 0\n",
+    "web page": "<!DOCTYPE html>\n<html>\n<head><title>Error</title></head>\n<body>\n<p>Something went wrong</p>\n</body>\n</html>\n",
+    "plain-text error": "404: Not Found",
+  };
+  for (const src of FEED_SOURCES.filter((s) => s.format === undefined)) {
+    for (const [what, body] of Object.entries(bodies)) {
+      const kept = src.kind === "kv" ? "#sorted-v1\nlisted.example" : "";
+      const db = fakeD1({ feed_domains: [{ domain: "listed.example", source: src.name }], feed_tlds: [{ tld: "tk", source: src.name }] });
+      const kv = fakeKv(src.kvKey ? { [src.kvKey]: kept } : {});
+      const results = await refreshAllFeeds(db, kv, 1000, fetchTextFor({ [src.name]: body }), SECRETS);
+      const label = `${src.name}, ${what}`;
+      const outcome = results.find((r) => r.source === src.name)!;
+      assert.equal(outcome.status, "error", label);
+      assert.match(outcome.error ?? "", /keeping the last good list/, label);
+      if (src.kvKey) assert.equal(kv.store.get(src.kvKey), kept, label);
+      if (src.table === "feed_domains") assert.ok(db.tables.feed_domains.some((r) => r.domain === "listed.example"), label);
+      if (src.table === "feed_tlds") assert.ok(db.tables.feed_tlds.some((r) => r.tld === "tk"), label);
+    }
+  }
+});
+
+test("a plain list with real-looking entries is accepted: domains, endings, IPv4, IPv6, ranges", async () => {
+  const body = "a-b.example\nxn--pple-43d.com\ntk\n192.0.2.7\n2001:db8::1\n198.51.100.0/24\n_dmarc.example.com\r\n";
+  const results = await refreshAllFeeds(fakeD1(), fakeKv(), 1000, fetchTextFor({ "HaGeZi-TIF-ips": body }), SECRETS);
+  const outcome = results.find((r) => r.source === "HaGeZi-TIF-ips")!;
+  assert.equal(outcome.status, "ok", outcome.error);
+  assert.equal(outcome.entryCount, 7);
+});
+
 test("retry: a download that fails once then succeeds is ok, with no error logged", async (t) => {
   const err = t.mock.method(console, "error", () => {});
   const db = fakeD1();

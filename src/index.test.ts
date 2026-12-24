@@ -330,6 +330,55 @@ test("URLhaus matches a listed GitHub release link that redirects to the asset h
   });
 });
 
+test("URLhaus: adding a #fragment to a listed URL doesn't hide it", async () => {
+  const listed = "https://listed.example/x.exe";
+  const start = "https://start.example/";
+  const pages = {
+    [`${listed}#a`]: new Response(null, { status: 200 }),
+    [start]: new Response(null, { status: 302, headers: { location: `${listed}#a` } }),
+  };
+  await withFakeWeb(pages, async () => {
+    const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": toSortedBlob([listed]) }) };
+    for (const url of [`${listed}#a`, start]) {
+      _resetBlobCacheForTests();
+      const r = await postCheck(url, env);
+      assert.equal(r.verdict, "DANGEROUS", url);
+      assert.ok(r.feedSignals.some((f) => f.type === "urlhaus_exact_url" && f.matchedValue === listed), url);
+    }
+  });
+});
+
+test("URLhaus matches a listed URL that is only a middle hop", async () => {
+  const hop = (location: string) => new Response(null, { status: 302, headers: { location } });
+  const pages = {
+    "https://one.example/a": hop("https://one.example/listed"),
+    "https://one.example/listed": hop("https://one.example/end"),
+    "https://one.example/end": new Response(null, { status: 200 }),
+  };
+  await withFakeWeb(pages, async () => {
+    _resetBlobCacheForTests();
+    const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": toSortedBlob(["https://one.example/listed"]) }) };
+    assert.equal((await postCheck("https://one.example/a", env)).verdict, "DANGEROUS");
+  });
+});
+
+test("/check is never SAFE when any one KV list is missing, or when list age can't be read", async () => {
+  await withFakeWeb({ "https://clean.example/": new Response(null, { status: 200 }) }, async () => {
+    for (const [key, name] of [["feed:tif-domains", "HaGeZi-TIF-domains"], ["feed:entropy-nrd", "HaGeZi-Entropy-NRD"], ["feed:tif-ips", "HaGeZi-TIF-ips"]]) {
+      _resetBlobCacheForTests();
+      const r = await postCheck("https://clean.example/", { ...fakeEnv(), VERDICT_CACHE: blobKv({ [key]: null }) });
+      assert.notEqual(r.verdict, "SAFE", key);
+      assert.ok(r.degraded.some((d) => d.startsWith(`${name} feed unavailable`)), `${key}: ${JSON.stringify(r.degraded)}`);
+    }
+    _resetBlobCacheForTests();
+    const good = fakeEnv();
+    const db = { prepare: (sql: string) => { if (sql.includes("feed_meta")) throw new Error("D1 down"); return good.FEEDS_DB.prepare(sql); } };
+    const r = await postCheck("https://clean.example/", { ...good, FEEDS_DB: db } as typeof good);
+    assert.notEqual(r.verdict, "SAFE");
+    assert.ok(r.degraded.some((d) => d.startsWith("feed freshness unknown")), JSON.stringify(r.degraded));
+  });
+});
+
 test("POST /mcp without bearer -> 401", async () => {
   const res = await worker.fetch(mcpReq({ jsonrpc: "2.0", id: 1, method: "tools/list" }), ENV, ctx);
   assert.equal(res.status, 401);
@@ -605,7 +654,9 @@ test("POST /admin/refresh-feeds without D1/KV bindings -> 503", async () => {
 
 test("POST /admin/refresh-feeds with valid auth + bindings + secrets runs the refresh and returns all 6 outcomes", async () => {
   _resetBlobCacheForTests();
-  const result = await withFakeFetch('# abuse.ch URLhaus\n"1","d","http://x.example/","online"\nexample.com\n', () =>
+  const download = async (input: RequestInfo | URL) =>
+    new Response(String(input).includes("abuse.ch") ? '# abuse.ch URLhaus\n"1","d","http://x.example/","online"\n' : "example.com\n");
+  const result = await withFetch(download, () =>
     worker.fetch(
       new Request("http://localhost/admin/refresh-feeds", {
         method: "POST",

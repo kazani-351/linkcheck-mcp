@@ -119,11 +119,24 @@ export const defaultFetchFeedText: FetchFn = async (url: string): Promise<string
   return res.text();
 };
 
+// What one entry can look like: a domain, a TLD, an IP or a range. No spaces, no "<".
+const PLAIN_ENTRY = /^[\w.:/-]+$/;
+const SHAPE_SAMPLE = 100;
+
+/** One entry per line, comments dropped. Throws on a 200 that isn't a list (empty
+ *  body, error page): writing it would wipe the good list while recording "ok".
+ *  The five real lists had no odd line in 840K entries (2026-12-24); up to 1 in 10
+ *  of the first 100 is allowed, so one stray line can't block a refresh. */
 function parseLines(text: string): string[] {
-  return text
+  const lines = text
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith("#"));
+  if (lines.length === 0) throw new Error("download has no entries; keeping the last good list");
+  const sample = lines.slice(0, SHAPE_SAMPLE);
+  const odd = sample.filter((l) => !PLAIN_ENTRY.test(l)).length;
+  if (odd > sample.length / 10) throw new Error("download is not a list; keeping the last good list");
+  return lines;
 }
 
 /** One CSV record, RFC 4180 quoting ("" = literal quote). URLhaus quotes every field. */

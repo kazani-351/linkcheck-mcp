@@ -152,7 +152,11 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     // Every URL the request passed through, not only the last: URLhaus lists the
     // link people share (36% of it is github.com/.../releases/download/...),
     // which then redirects to an asset host URLhaus doesn't list.
-    const urlhausCandidates = [...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl])];
+    // Each is also tried without its #fragment, which never reaches a server, so
+    // adding one can't hide a listed link.
+    const urlhausCandidates = [
+      ...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl].flatMap((u) => [u, u.replace(/#.*$/s, "")])),
+    ];
 
     const [exactUrlHit, shortenerHit, tldHit, tifDomainHit, nrdHit, dns] = await Promise.all([
       blobLookup("URLhaus", degraded, (src) => lookupFirstInBlob(kv, "feed:urlhaus", urlhausCandidates, src)),
