@@ -3,6 +3,7 @@
 A remote, stateless MCP server that lets an agent inspect a URL before it's opened:
 resolve redirects, strip trackers, detect phishing structure, check threat feeds →
 return a tiered verdict + evidence. Full design in **[SPEC.md](SPEC.md)** — read it before changing behavior.
+Principles: [docs/PRODUCT.md](docs/PRODUCT.md), [docs/DESIGN.md](docs/DESIGN.md). Threat model: [docs/SECURITY.md](docs/SECURITY.md). What reviews look for: [REVIEW.md](REVIEW.md).
 
 ## Stack
 - Cloudflare Worker, TypeScript.
