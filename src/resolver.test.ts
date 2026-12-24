@@ -80,6 +80,13 @@ const hopChain = (n: number, end: string) => (url: string) => {
 const verdictOf = (r: Awaited<ReturnType<typeof resolveUrl>>) =>
   computeVerdict({ heuristics: [], feedSignals: [], isShortener: false, stoppedReason: r.stoppedReason, degraded: r.degraded, crossDomainHops: r.crossDomainHops }).verdict;
 
+test("a trailing dot on the host changes neither the private-host check nor the domain-jump check", () => {
+  assert.equal(isPrivateHost("localhost."), true);
+  assert.equal(isPrivateHost("example.com."), false);
+  assert.equal(hasCrossDomainHop(["https://good.com./", "https://evil.com./"]), true);
+  assert.equal(hasCrossDomainHop(["https://good.com./", "https://www.good.com/"]), false);
+});
+
 test("a chain longer than the hop cap is degraded, never SAFE", async () => {
   const r = await resolveWith(hopChain(40, "https://landing.test/"), "https://hop.example/1");
   assert.equal(r.stoppedReason, "max_hops");

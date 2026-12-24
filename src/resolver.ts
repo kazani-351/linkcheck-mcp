@@ -28,12 +28,18 @@ export interface ResolveResult {
   crossDomainHops: boolean;
 }
 
+/** "evil.com." and "evil.com" are the same host to DNS and browsers, but not to a
+ *  list lookup or a label count. Drop the trailing dot before comparing names. */
+export function bareHost(hostname: string): string {
+  return hostname.replace(/\.+$/, "");
+}
+
 /** Crude registrable-domain proxy: last two labels, no public-suffix-list
  *  dependency (same "no PSL in v1" precedent as feeds.ts's parent-label match —
  *  a rare over-broad case on a two-label TLD like "co.uk" is a missed edge case,
  *  not a false-safe). */
 function registrableGuess(hostname: string): string {
-  const labels = hostname.toLowerCase().split(".");
+  const labels = bareHost(hostname).toLowerCase().split(".");
   return labels.slice(-2).join(".");
 }
 
@@ -73,7 +79,7 @@ export function assertHttpUrl(raw: string): URL {
  *  (Right-sized for the Workers edge per SPEC §11 — literal-host check only;
  *  full DNS-resolution SSRF is out of scope.) */
 export function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, ""); // strip IPv6 brackets
+  const h = bareHost(hostname).toLowerCase().replace(/^\[|\]$/g, ""); // strip IPv6 brackets
   if (h === "localhost" || h.endsWith(".localhost")) return true;
   // IPv6 loopback/ULA — only for IPv6 literals (they contain ":"). A bare
   // startsWith("fd") also matched domain names like fdic.gov and let a redirect

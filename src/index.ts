@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { resolveUrl } from "./resolver.ts";
+import { resolveUrl, bareHost } from "./resolver.ts";
 import { cleanUrl } from "./cleaner.ts";
 import { runHeuristics, isIpLiteral } from "./heuristics.ts";
 import { extractUrls } from "./extract.ts";
@@ -98,6 +98,21 @@ interface Env {
 // model signal only ever adds SUSPICIOUS, so false positives cost trust.
 const JEV_IMPERSONATION_THRESHOLD = 0.9;
 
+/** The URL as given, without its #fragment, and also without a trailing dot on the
+ *  host. All of them open the same page, so none may hide a listed link. */
+function sameUrlForms(url: string): string[] {
+  const forms = [url, url.replace(/#.*$/s, "")];
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    u.hostname = bareHost(u.hostname);
+    forms.push(u.toString());
+  } catch {
+    /* unparseable: the text forms are all there is */
+  }
+  return forms;
+}
+
 /** A KV feed that can't be read degrades the check (verdict at least
  *  SUSPICIOUS, reason names the feed) instead of reading as "not listed". */
 async function blobLookup(
@@ -130,7 +145,7 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
 
   let hostname: string | null = null;
   try {
-    hostname = new URL(resolved.finalUrl).hostname;
+    hostname = bareHost(new URL(resolved.finalUrl).hostname);
   } catch {
     /* unparseable — resolved.finalUrl already carries the error context */
   }
@@ -152,11 +167,7 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     // Every URL the request passed through, not only the last: URLhaus lists the
     // link people share (36% of it is github.com/.../releases/download/...),
     // which then redirects to an asset host URLhaus doesn't list.
-    // Each is also tried without its #fragment, which never reaches a server, so
-    // adding one can't hide a listed link.
-    const urlhausCandidates = [
-      ...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl].flatMap((u) => [u, u.replace(/#.*$/s, "")])),
-    ];
+    const urlhausCandidates = [...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl].flatMap(sameUrlForms))];
 
     const [exactUrlHit, shortenerHit, tldHit, tifDomainHit, nrdHit, dns] = await Promise.all([
       blobLookup("URLhaus", degraded, (src) => lookupFirstInBlob(kv, "feed:urlhaus", urlhausCandidates, src)),

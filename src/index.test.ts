@@ -348,6 +348,33 @@ test("URLhaus: adding a #fragment to a listed URL doesn't hide it", async () => 
   });
 });
 
+// "listed.example." is the same host as "listed.example" to DNS and browsers.
+test("a trailing dot on the host doesn't hide it from any list", async () => {
+  const ok = () => new Response(null, { status: 200 });
+  const pages = { "https://sub.listed.example./x.exe": ok(), "https://sub.listed.example./x.exe#a": ok() };
+  await withFakeWeb(pages, async () => {
+    for (const [key, entry, type] of [
+      ["feed:tif-domains", "listed.example", "threat_intel_domain"],
+      ["feed:entropy-nrd", "listed.example", "entropy_nrd"],
+      ["feed:urlhaus", "https://sub.listed.example/x.exe", "urlhaus_exact_url"],
+    ]) {
+      for (const url of Object.keys(pages)) {
+        _resetBlobCacheForTests();
+        const r = await postCheck(url, { ...fakeEnv(), VERDICT_CACHE: blobKv({ [key]: toSortedBlob([entry]) }) });
+        assert.ok(r.feedSignals.some((f) => f.type === type), `${key} ${url}: ${JSON.stringify(r.feedSignals)}`);
+        assert.notEqual(r.verdict, "SAFE", `${key} ${url}`);
+      }
+    }
+    // The two D1 lists: record what is asked for, since the fake holds no rows.
+    _resetBlobCacheForTests();
+    const good = fakeEnv();
+    const asked: unknown[] = [];
+    const db = { prepare: (sql: string) => { const st = good.FEEDS_DB.prepare(sql); return { ...st, bind: (...v: unknown[]) => { asked.push(...v); return (st.bind as (...a: unknown[]) => ReturnType<typeof st.bind>)(...v); } }; } };
+    await postCheck("https://sub.listed.example./x.exe", { ...good, FEEDS_DB: db } as unknown as typeof good);
+    assert.ok(asked.includes("listed.example") && asked.includes("example"), JSON.stringify(asked));
+  });
+});
+
 test("URLhaus matches a listed URL that is only a middle hop", async () => {
   const hop = (location: string) => new Response(null, { status: 302, headers: { location } });
   const pages = {
