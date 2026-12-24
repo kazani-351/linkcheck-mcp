@@ -1,4 +1,5 @@
-// Golden checks against a running linkcheck (SPEC section 12). Read-only.
+// Golden checks against a running linkcheck (most of SPEC section 12). Read-only.
+// Not covered: that a listed bad URL comes back DANGEROUS. No safe, permanent test entry exists.
 // Usage: node .claude/skills/verify/golden.mjs [base-url]
 const base = (process.argv[2] ?? "https://linkcheck-mcp.kazani.workers.dev").replace(/\/$/, "");
 const HOUR = 3_600_000;
@@ -17,15 +18,22 @@ async function step(name, fn) {
 
 const request = (path, init = {}) => fetch(base + path, { ...init, signal: AbortSignal.timeout(30_000) });
 
+function parse(res, text) {
+  try {
+    if (res.ok) return JSON.parse(text);
+  } catch {
+    /* not JSON: report it below with its status */
+  }
+  throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
+}
+
 async function check(url) {
   const res = await request("/check", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ url }),
   });
-  const body = await res.json();
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${JSON.stringify(body)}`);
-  return body;
+  return parse(res, await res.text());
 }
 
 async function mcp(method, params = {}) {
@@ -36,16 +44,15 @@ async function mcp(method, params = {}) {
   });
   const text = await res.text();
   const data = text.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("") || text;
-  const msg = JSON.parse(data);
+  const msg = parse(res, data);
   if (!msg.result) throw new Error(`HTTP ${res.status} ${data.slice(0, 200)}`);
   return msg.result;
 }
 
-/** Flagged, and by this rule: another signal must not hide a broken one. */
-const flaggedBy = (url, rule) => async () => {
+/** The verdict must come from this rule: another signal must not hide a broken one. */
+const flaggedBy = (url, want, reason) => async () => {
   const r = await check(url);
-  const ids = r.heuristics.map((h) => h.id);
-  return r.verdict !== "SAFE" && ids.includes(rule) ? "" : `got ${r.verdict}, rules hit: ${ids.join() || "none"}, want ${rule}`;
+  return r.verdict === want && r.verdictReason.includes(reason) ? "" : `got ${r.verdict} (${r.verdictReason}), want ${want} because "${reason}"`;
 };
 
 await Promise.all([
@@ -54,19 +61,19 @@ await Promise.all([
     if (!Array.isArray(feeds) || feeds.length !== 6) return `expected 6 lists, got ${JSON.stringify(feeds).slice(0, 120)}`;
     return feeds
       .filter((f) => f.last_status !== "ok" || !f.entry_count || Date.now() - f.last_refresh > 48 * HOUR)
-      .map((f) => `${f.source} ${f.last_status}, ${f.entry_count} entries`)
+      .map((f) => `${f.source} ${f.last_status}, ${f.entry_count} entries, ${Math.round((Date.now() - f.last_refresh) / HOUR)} h old`)
       .join("; ");
   }),
   step("clean site is SAFE", async () => {
     const r = await check("https://anthropic.com");
     return r.verdict === "SAFE" ? "" : `got ${r.verdict} (${r.verdictReason})`;
   }),
-  step("lookalike letters are flagged", flaggedBy("https://\u0430pple.com", "homograph_mixed_script")),
-  step("bare IP host is flagged", flaggedBy("http://192.0.2.1/paypal", "ip_literal_host")),
-  step("@ trick is flagged", flaggedBy("https://paypal.com@example.com/", "embedded_credentials")),
+  step("lookalike letters are flagged", flaggedBy("https://\u0430pple.com", "SUSPICIOUS", "mixes character scripts")),
+  step("bare IP host is flagged", flaggedBy("http://192.0.2.1/paypal", "SUSPICIOUS", "bare IP address")),
+  step("@ trick is flagged", flaggedBy("https://paypal.com@example.com/", "DANGEROUS", "embedded credentials")),
   step("internal address is refused", async () => {
     const r = await check("http://169.254.169.254/");
-    return r.verdict !== "SAFE" && r.hops.length === 0 ? "" : `verdict ${r.verdict}, ${r.hops.length} requests made`;
+    return r.verdict !== "SAFE" && r.stoppedReason === "private_host" ? "" : `verdict ${r.verdict}, stopped because: ${r.stoppedReason}`;
   }),
   step("trackers are removed", async () => {
     const r = await check("https://example.com/?utm_source=x&fbclid=y&keep=1");
@@ -79,7 +86,10 @@ await Promise.all([
   step("check_text finds plain, bare and defanged links", async () => {
     const text = "https://example.com/a then example.org and hxxps://example[.]net/b";
     const r = await mcp("tools/call", { name: "check_text", arguments: { text, compact: true } });
-    const hosts = JSON.parse(r.content[0].text).checked.map((c) => new URL(c.url).hostname).sort().join();
+    const { checked } = JSON.parse(r.content[0].text);
+    const unchecked = checked.filter((c) => !c.verdict);
+    if (unchecked.length) return `no verdict for ${unchecked.map((c) => c.url).join()}`;
+    const hosts = checked.map((c) => new URL(c.url).hostname).sort().join();
     return hosts === "example.com,example.net,example.org" ? "" : `found ${hosts}`;
   }),
 ]);

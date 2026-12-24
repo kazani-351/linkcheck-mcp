@@ -15,12 +15,12 @@ Run from the repo root. `wrangler dev` can't run on macOS older than 13.5, so th
 
 ## After a deploy
 
-1. Run `node .claude/skills/verify/golden.mjs`. It makes about ten read-only requests. Pass: every line says PASS and the exit code is 0. For another server without a login, add its base URL.
-2. Call the changed behaviour once on the live server and show the response.
-3. If a line fails, say so and offer a rollback. Don't deploy a second fix on top without asking.
+1. Wait about 30 seconds, because the old version can still answer right after a deploy. Then run `node .claude/skills/verify/golden.mjs`. It makes about ten read-only requests. Pass: every line says PASS and the exit code is 0. For another server without a login, add its base URL.
+2. Call the changed behaviour on the live server and show the response. This also proves the new version is the one answering.
+3. If a line fails, run it again up to 3 times, 20 seconds apart. If it still fails, say so and offer a rollback. Don't deploy a second fix on top without asking.
 
 ## Report
 
-Say what ran, with its output. List what didn't run and why. "Tests pass" is not "it works live".
+Say what ran, with its output. List what didn't run and why. The script can't prove that a listed bad link comes back DANGEROUS, so say that when a change touches the threat lists. "Tests pass" is not "it works live".
 
 If this misses a real bug, add the case to `golden.mjs` or to the tests in the same change.
