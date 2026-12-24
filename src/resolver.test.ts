@@ -2,7 +2,8 @@
 // Run: `node --test src/resolver.test.ts`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertHttpUrl, isPrivateHost, hasCrossDomainHop } from "./resolver.ts";
+import { resolveUrl, assertHttpUrl, isPrivateHost, hasCrossDomainHop } from "./resolver.ts";
+import { computeVerdict } from "./scorer.ts";
 
 test("assertHttpUrl accepts http and https", () => {
   assert.equal(assertHttpUrl("https://example.com").protocol, "https:");
@@ -54,4 +55,55 @@ test("isPrivateHost: IPv4-mapped, link-local and unspecified IPv6, and CGNAT are
   for (const u of ["http://[2606:4700::1]/", "http://[::ffff:8.8.8.8]/", "http://fdic.gov/", "http://100.128.0.1/"]) {
     assert.equal(isPrivateHost(new URL(u).hostname), false, u);
   }
+});
+
+// Never false-SAFE (SPEC §9): stopping before the real destination must be visible
+// in degraded[], and the last known target must count for the cross-domain check.
+async function resolveWith(route: (url: string) => string | null, start: string) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const location = route(String(input));
+    return new Response(null, location ? { status: 302, headers: { location } } : { status: 200 });
+  }) as typeof fetch;
+  try {
+    return await resolveUrl(start);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+/** hop.example/1 → /2 → … → /n → end */
+const hopChain = (n: number, end: string) => (url: string) => {
+  const i = Number(url.match(/^https:\/\/hop\.example\/(\d+)$/)?.[1]);
+  if (!i) return null;
+  return i < n ? `https://hop.example/${i + 1}` : end;
+};
+const verdictOf = (r: Awaited<ReturnType<typeof resolveUrl>>) =>
+  computeVerdict({ heuristics: [], feedSignals: [], isShortener: false, stoppedReason: r.stoppedReason, degraded: r.degraded, crossDomainHops: r.crossDomainHops }).verdict;
+
+test("a chain longer than the hop cap is degraded, never SAFE", async () => {
+  const r = await resolveWith(hopChain(40, "https://landing.test/"), "https://hop.example/1");
+  assert.equal(r.stoppedReason, "max_hops");
+  assert.ok(r.degraded.some((d) => d.includes("hop cap reached")), JSON.stringify(r.degraded));
+  assert.equal(verdictOf(r), "SUSPICIOUS");
+});
+
+test("a domain jump on the very last allowed hop is still seen", async () => {
+  const r = await resolveWith(hopChain(10, "https://landing.test/"), "https://hop.example/1");
+  assert.equal(r.finalUrl, "https://landing.test/");
+  assert.equal(r.crossDomainHops, true);
+  assert.equal(verdictOf(r), "SUSPICIOUS");
+});
+
+test("a redirect loop is degraded, never SAFE", async () => {
+  const r = await resolveWith((u) => (u.endsWith("/a") ? "https://hop.example/b" : "https://hop.example/a"), "https://hop.example/a");
+  assert.equal(r.stoppedReason, "loop");
+  assert.ok(r.degraded.some((d) => d.includes("redirect loop")), JSON.stringify(r.degraded));
+  assert.equal(verdictOf(r), "SUSPICIOUS");
+});
+
+test("a chain that ends inside the hop cap stays clean", async () => {
+  const r = await resolveWith(hopChain(9, "https://hop.example/done"), "https://hop.example/1");
+  assert.equal(r.stoppedReason, "ok");
+  assert.deepEqual(r.degraded, []);
+  assert.equal(verdictOf(r), "SAFE");
 });

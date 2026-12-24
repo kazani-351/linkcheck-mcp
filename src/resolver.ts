@@ -140,6 +140,7 @@ export async function resolveUrl(inputUrl: string): Promise<ResolveResult> {
     }
     if (seen.has(current)) {
       stoppedReason = "loop";
+      degraded.push(`redirect loop at ${current}, destination never reached`);
       break;
     }
     seen.add(current);
@@ -189,12 +190,15 @@ export async function resolveUrl(inputUrl: string): Promise<ResolveResult> {
       break;
     }
     current = next.toString();
-    if (i === MAX_HOPS - 1) stoppedReason = "max_hops";
+    if (i === MAX_HOPS - 1) {
+      stoppedReason = "max_hops";
+      degraded.push(`hop cap reached (${MAX_HOPS}), ${current} was not checked for further redirects`);
+    }
   }
 
   const chain = hops
     .map((h) => h.url)
-    .concat(stoppedReason === "ok" ? [current] : [])
+    .concat(stoppedReason === "ok" || stoppedReason === "max_hops" ? [current] : [])
     .filter((v, idx, arr) => arr.indexOf(v) === idx);
 
   return {
