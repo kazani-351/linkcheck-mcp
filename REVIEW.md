@@ -21,7 +21,7 @@ Naming, small duplication, unclear comments. Skip formatting.
 
 ## Skip
 
-`package-lock.json`, `src/brand-assets.ts`, `src/data/`, `brand/`.
+`package-lock.json`, `src/brand-assets.ts`, `brand/`. Do review updates to the rules in `src/data/`: they run inside the Worker.
 
 ## How to report
 

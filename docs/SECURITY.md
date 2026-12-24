@@ -2,7 +2,7 @@
 
 What linkcheck defends, from whom, and what it does not cover. To report a problem, follow [SECURITY.md](../SECURITY.md). Suspected open weaknesses go through private reporting and are not listed here.
 
-Last checked against the code: 2026-12-24, commit `a937074`. **(checked)** means our code tests for it, in the place named. A claim without that tag rests on Cloudflare or on the design.
+Last checked against the code: 2026-12-24, commit `a937074`. **(checked)** means our code enforces it, in the place named. A claim without that tag rests on Cloudflare or on the design.
 
 ## Summary
 
@@ -27,7 +27,7 @@ A Cloudflare Worker takes a link, some text or an agent skill from an anonymous 
 | Author of a checked email or skill | All of its text, including hidden text |
 | Threat list publishers | List contents. We trust them to be honest, not to be always up |
 | VirusTotal and TypeSafe | Answers that can make an owner's verdict stricter |
-| npm packages and the bundled ClearURLs rules | Code and rules that run inside the Worker. Versions are pinned in `package-lock.json` |
+| npm packages and the bundled ClearURLs rules | Code and rules that run inside the Worker. Package versions are pinned in `package-lock.json`; the rules are a copy we update by hand |
 
 ## Goals
 
@@ -43,13 +43,13 @@ G1 is the rule every change is reviewed against. A case that breaks it is a secu
 
 | ID | Threat | Control |
 |---|---|---|
-| T1 | A link hides its destination behind redirects | Each hop is followed by hand and recorded; a jump between sites is flagged, comparing the last two parts of the name |
-| T2 | A link makes the server request an internal address | Private, loopback and link-local addresses written in the link are refused at every hop (checked). Names that point to such addresses are not refused. We rely on the Worker running on Cloudflare's network, not beside a private one |
-| T3 | A slow or endless server ties up a link check | A time limit on every hop and a limit on hops (checked: `src/resolver.ts`) |
+| T1 | A link hides its destination behind redirects | Each hop is followed by hand and recorded; most jumps between sites are flagged |
+| T2 | A link makes the server request an internal address | Common private, loopback and link-local addresses written in the link are refused at every hop (checked: `src/resolver.ts`). Names that point to such addresses are not refused. We rely on the Worker running on Cloudflare's network, not beside a private one |
+| T3 | A slow or endless server ties up a link check | A time limit on every hop and a limit on hops (checked: `src/resolver.ts`). There is no overall time limit |
 | T4 | A checked email, skill or redirect address gives orders to the caller's agent | Hidden text is surfaced, the number of findings is limited, and `check_text` and `check_skill` say to treat excerpts as data. The calling agent must treat every address and excerpt as data |
 | T5 | The GitHub fetch is steered to another host | Only GitHub's own hosts are contacted, redirects are refused, and the scan is pinned to a commit (checked: `src/github.ts`) |
-| T6 | Huge input burns CPU | Size limits on submitted links, text and skill files (checked: `src/index.ts`), then Cloudflare's own CPU limit |
-| T7 | Someone guesses the owner token | Constant-time comparison; with no token set, nobody is the owner (checked) |
+| T6 | Huge input burns CPU | Size limits on the `check_url` link, on text and on skill files (checked: `src/index.ts`, `src/github.ts`), then Cloudflare's own CPU limit |
+| T7 | Someone guesses the owner token | Constant-time comparison; with no token set, nobody is the owner (checked: `src/index.ts`) |
 | T8 | A bad URLhaus download wipes the list | A response without the expected header, or with no live links, is rejected and the old list stays (checked: `src/refresh.ts`) |
 | T9 | Someone uses the server to send requests to other sites | Headers only, a limit on links per call and on hops, and a user agent that names this project so a site owner can find us |
 
@@ -63,7 +63,7 @@ G1 is the rule every change is reviewed against. A case that breaks it is a secu
 | R4 | Checking a link requests it, so a one-click unsubscribe or sign-in link may fire | Stated in the README |
 | R5 | No per-caller limit in our code; heavy use can exhaust the free quota | Requests start failing. We rely on the free plan stopping requests instead of billing |
 | R6 | A skill scan misses new or disguised payloads | The result says so, and its best verdict is `NO_FLAGS` |
-| R7 | The host name goes to Cloudflare DNS. Owner checks also send the link to VirusTotal and the host name to TypeSafe. A skill scan from a GitHub link sends the repo and file names to GitHub | Stated here; the README covers the DNS and VirusTotal parts |
+| R7 | The final host name goes to Cloudflare DNS. Owner checks also send the final address, with its query string, to VirusTotal and the final host name to TypeSafe. A skill scan from a GitHub link sends the repo and file names to GitHub | Stated here; the README covers the DNS and VirusTotal parts |
 | R8 | Cloudflare's request logs are on for the Worker | Our code writes no checked links to them |
 
 ## Not a vulnerability
