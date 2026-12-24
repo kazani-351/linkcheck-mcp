@@ -2,7 +2,7 @@
 // Run: `node --test src/resolver.test.ts`
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveUrl, assertHttpUrl, isPrivateHost, hasCrossDomainHop } from "./resolver.ts";
+import { resolveUrl, assertHttpUrl, isPrivateHost, hasCrossDomainHop, bareHost } from "./resolver.ts";
 import { computeVerdict } from "./scorer.ts";
 
 test("assertHttpUrl accepts http and https", () => {
@@ -85,6 +85,18 @@ test("a trailing dot on the host changes neither the private-host check nor the 
   assert.equal(isPrivateHost("example.com."), false);
   assert.equal(hasCrossDomainHop(["https://good.com./", "https://evil.com./"]), true);
   assert.equal(hasCrossDomainHop(["https://good.com./", "https://www.good.com/"]), false);
+});
+
+test("bareHost drops trailing dots only, never returns an empty name, and stays fast on a long run of dots", () => {
+  assert.equal(bareHost("evil.com."), "evil.com");
+  assert.equal(bareHost("evil.com.."), "evil.com");
+  assert.equal(bareHost("a..b"), "a..b");
+  assert.equal(bareHost("."), ".");
+  assert.equal(bareHost(""), "");
+  const start = performance.now();
+  bareHost(".".repeat(1_000_000) + "a");
+  bareHost("a" + ".".repeat(1_000_000));
+  assert.ok(performance.now() - start < 500, "must be linear");
 });
 
 test("a chain longer than the hop cap is degraded, never SAFE", async () => {

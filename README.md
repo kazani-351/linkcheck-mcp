@@ -67,7 +67,7 @@ Inspired by the Android app [URLCheck](https://github.com/TrianguloY/URLCheck), 
 Cloudflare Worker · stateless `createMcpHandler` (MCP SDK v2) · D1 (small feeds) + KV (large feeds) · daily Cron Trigger for feed refresh.
 
 ## Feed refresh
-Threat feeds refresh daily via a Cloudflare Cron Trigger (`17 6 * * *` UTC). Small feeds (HaGeZi Shortener/Abused-TLD, in D1) are diffed — only added/removed rows are written, chunked to stay under D1's 100-bound-parameter-per-query limit. Large feeds (URLhaus, HaGeZi TIF-domains/TIF-IPs/Entropy-NRD, all in KV) are fully overwritten each refresh — one `PUT` regardless of list size. A failed source doesn't block the others; check `/health` for per-feed `last_status`/`last_refresh`.
+Threat feeds refresh daily via a Cloudflare Cron Trigger (`17 6 * * *` UTC). Small feeds (HaGeZi Shortener/Abused-TLD, in D1) are diffed — only added/removed rows are written, chunked to stay under D1's 100-bound-parameter-per-query limit. Large feeds (URLhaus, HaGeZi TIF-domains/TIF-IPs/Entropy-NRD, all in KV) are fully overwritten each refresh — one `PUT` regardless of list size. A download that is empty, isn't a list, or lost more than half of a HaGeZi list's entries is refused and the old list stays. If a list really did shrink that much, set its `entry_count` in the `feed_meta` table to 0 to accept it. A failed source doesn't block the others; check `/health` for per-feed `last_status`/`last_refresh`.
 
 To trigger a refresh manually (local `wrangler dev` can't fire a real cron tick on macOS < 13.5, so this is also how the refresh logic is verified against production):
 ```bash

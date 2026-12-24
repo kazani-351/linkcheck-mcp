@@ -192,8 +192,8 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
       if (ipHit) feedSignals.push({ ...ipHit, type: "threat_intel_ip" });
     }
     degraded.push(...(await stale));
-  } else if (hostname) {
-    degraded.push("feed lookups skipped: D1/KV bindings not configured");
+  } else {
+    degraded.push(hostname ? "feed lookups skipped: D1/KV bindings not configured" : "feed lookups skipped: no host name to check");
   }
 
   let virusTotalChecked: boolean | undefined;

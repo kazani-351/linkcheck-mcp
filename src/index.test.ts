@@ -375,6 +375,24 @@ test("a trailing dot on the host doesn't hide it from any list", async () => {
   });
 });
 
+test("a host made only of dots still gets the list checks: never SAFE, and a listed first hop stays DANGEROUS", async () => {
+  const listed = "https://listed.example/x.exe";
+  const realWeb = async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://cloudflare-dns.com/")) return Response.json({}); // no A record
+    return url === listed ? new Response(null, { status: 302, headers: { location: "https://./" } }) : new Response(null, { status: 200 });
+  };
+  await withFetch(realWeb, async () => {
+    for (const url of ["https://./", "https://../x", "https://%2E/"]) {
+      _resetBlobCacheForTests();
+      assert.notEqual((await postCheck(url, fakeEnv())).verdict, "SAFE", url);
+    }
+    _resetBlobCacheForTests();
+    const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": toSortedBlob([listed]) }) };
+    assert.equal((await postCheck(listed, env)).verdict, "DANGEROUS");
+  });
+});
+
 test("URLhaus matches a listed URL that is only a middle hop", async () => {
   const hop = (location: string) => new Response(null, { status: 302, headers: { location } });
   const pages = {

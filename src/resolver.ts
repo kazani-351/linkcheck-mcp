@@ -29,9 +29,13 @@ export interface ResolveResult {
 }
 
 /** "evil.com." and "evil.com" are the same host to DNS and browsers, but not to a
- *  list lookup or a label count. Drop the trailing dot before comparing names. */
+ *  list lookup or a label count. Drop the trailing dot before comparing names.
+ *  A loop, not /\.+$/: that is quadratic on a long run of dots. A name that is only
+ *  dots is returned as is, because an empty one would read as "no host to check". */
 export function bareHost(hostname: string): string {
-  return hostname.replace(/\.+$/, "");
+  let end = hostname.length;
+  while (end > 0 && hostname[end - 1] === ".") end--;
+  return end === 0 ? hostname : hostname.slice(0, end);
 }
 
 /** Crude registrable-domain proxy: last two labels, no public-suffix-list
