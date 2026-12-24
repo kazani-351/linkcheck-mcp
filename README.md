@@ -88,14 +88,16 @@ npm run typecheck # tsc --noEmit
 
 ### Deploy
 
+Run `npm install` first.
+
 1. Create the D1 database and KV namespace (one-time), then wire their IDs into `wrangler.jsonc`'s `d1_databases`/`kv_namespaces`:
    ```bash
    npx wrangler d1 create linkcheck-mcp-feeds
    npx wrangler kv namespace create linkcheck-mcp-cache
    ```
 2. Apply the schema: run each file in `migrations/` in order with `npx wrangler d1 execute linkcheck-mcp-feeds --remote --file=<file>`. The threat lists are loaded in step 5. Don't load them by hand: the server only accepts lists in the format its own refresh writes.
-3. **Secrets.** Only the first is required:
-   - `npx wrangler secret put URLHAUS_AUTH_KEY` is a free Auth-Key from [abuse.ch](https://abuse.ch), used to download the URLhaus list. Without it, every link comes back `SUSPICIOUS`.
+3. **Secrets.** Set the first one, and `OWNER_TOKEN` too, because step 5 needs it. The others are optional.
+   - `npx wrangler secret put URLHAUS_AUTH_KEY` is a free Auth-Key from [abuse.ch](https://abuse.ch), used to download the URLhaus list. Without it, no link ever comes back `SAFE`.
    - `npx wrangler secret put VIRUSTOTAL_API_KEY` adds VirusTotal lookups.
    - `npx wrangler secret put OWNER_TOKEN` decides who gets them. VirusTotal runs **only for the owner**: requests carrying `Authorization: Bearer <OWNER_TOKEN>` (in Claude's Add custom connector dialog: No sign-in, then a request header `authorization` = `Bearer <OWNER_TOKEN>`). Everyone else gets the same checks without VT, and the full result shows `"virusTotalChecked": false`. Without `OWNER_TOKEN`, nobody gets VT and `/admin/refresh-feeds` is refused, so a new server has no lists until the next daily refresh.
    - `npx wrangler secret put MCP_BEARER_TOKEN` locks the whole server to one token, for a private instance. The public instance leaves it unset. The owner token still passes this lock, but the landing page Try-it box (which sends no token) stops working.
@@ -103,7 +105,7 @@ npm run typecheck # tsc --noEmit
    ```bash
    npx wrangler deploy
    ```
-5. Load the threat lists, and check that every result says `ok`. Until this is done, every link comes back `SUSPICIOUS`. Checks can keep saying so for up to 5 minutes after it.
+5. Load the threat lists, and check that every result says `ok`. Until this is done, no link comes back `SAFE`. Checks and `/health` can both lag by up to 5 minutes.
    ```bash
    curl -X POST https://<your-worker>.workers.dev/admin/refresh-feeds -H "authorization: Bearer <OWNER_TOKEN>"
    ```

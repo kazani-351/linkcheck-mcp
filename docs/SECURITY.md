@@ -50,7 +50,7 @@ G1 is the rule every change is reviewed against. A case that breaks it is a secu
 | T5 | The GitHub fetch is steered to another host | Only GitHub's own hosts are contacted, redirects are refused, and the scan is pinned to a commit (checked: `src/github.ts`) |
 | T6 | Huge input burns CPU | Size limits on the `check_url` link, on text and on skill files (checked: `src/index.ts`, `src/github.ts`), then Cloudflare's own CPU limit |
 | T7 | Someone guesses the owner token | Constant-time comparison; with no token set, nobody is the owner (checked: `src/index.ts`) |
-| T8 | A bad download wipes a threat list | An empty download, or one that doesn't look like the list, is rejected and the old list stays (checked: `src/refresh.ts`) |
+| T8 | A bad download wipes a threat list | A download that is empty, doesn't look like a list, or (for the HaGeZi lists) lost more than half its entries is rejected, and the old list stays (checked: `src/refresh.ts`) |
 | T9 | Someone uses the server to send requests to other sites | Headers only, a limit on links per call and on hops, and a user agent that names this project so a site owner can find us |
 
 ## Known limits we accept

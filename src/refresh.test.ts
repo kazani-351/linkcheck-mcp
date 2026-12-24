@@ -339,6 +339,31 @@ test("every plain list: an empty download or a web page is an error, and the las
   }
 });
 
+test("every plain list: a download that lost more than half its entries is an error, and the last good list stays", async () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `d${i}.example`).join("\n");
+  for (const src of FEED_SOURCES.filter((s) => s.format === undefined)) {
+    for (const [body, want] of [["Unauthorized", "error"], [names(49), "error"], [names(50), "ok"]] as const) {
+      const kept = "#sorted-v1\nlisted.example";
+      const db = fakeD1({
+        feed_domains: [{ domain: "listed.example", source: src.name }],
+        feed_tlds: [{ tld: "tk", source: src.name }],
+        feed_meta: [{ source: src.name, last_refresh: 1, last_status: "ok", entry_count: 100, last_ok: 1 }],
+      });
+      const kv = fakeKv(src.kvKey ? { [src.kvKey]: kept } : {});
+      const outcome = (await refreshAllFeeds(db, kv, 1000, fetchTextFor({ [src.name]: body }), SECRETS)).find((r) => r.source === src.name)!;
+      const label = `${src.name}, ${body.slice(0, 12)}, want ${want}`;
+      assert.equal(outcome.status, want, label);
+      const meta = db.tables.feed_meta.find((r) => r.source === src.name)!;
+      assert.equal(meta.last_ok, want === "ok" ? 1000 : 1, label);
+      assert.equal(meta.entry_count, want === "ok" ? 50 : 100, label);
+      if (want === "ok") continue;
+      if (src.kvKey) assert.equal(kv.store.get(src.kvKey), kept, label);
+      if (src.table === "feed_domains") assert.ok(db.tables.feed_domains.some((r) => r.domain === "listed.example"), label);
+      if (src.table === "feed_tlds") assert.ok(db.tables.feed_tlds.some((r) => r.tld === "tk"), label);
+    }
+  }
+});
+
 test("a plain list with real-looking entries is accepted: domains, endings, IPv4, IPv6, ranges", async () => {
   const body = "a-b.example\nxn--pple-43d.com\ntk\n192.0.2.7\n2001:db8::1\n198.51.100.0/24\n_dmarc.example.com\r\n";
   const results = await refreshAllFeeds(fakeD1(), fakeKv(), 1000, fetchTextFor({ "HaGeZi-TIF-ips": body }), SECRETS);

@@ -246,6 +246,16 @@ async function refreshKvFeed(db: WritableD1, kv: WritableKV, src: FeedSource, fr
   return { source: src.name, status: "ok", entryCount: freshLines.length };
 }
 
+/** A one-word error body or a cut-off download can still look like a list, so
+ *  a plain list that lost more than half its entries since the last good refresh is
+ *  refused. If a list really did shrink that much, set its feed_meta.entry_count to
+ *  0 to accept the new size; until then checks turn SUSPICIOUS once it is stale. */
+async function refuseShrunkList(db: WritableD1, src: FeedSource, count: number): Promise<void> {
+  const { results } = await db.prepare("SELECT entry_count AS v FROM feed_meta WHERE source = ?").bind(src.name).all<{ v: number }>();
+  const before = results[0]?.v ?? 0;
+  if (count * 2 < before) throw new Error(`download shrank from ${before} to ${count} entries; keeping the last good list`);
+}
+
 /** Refreshes all feeds. Each source is isolated (Promise.allSettled) — one
  *  dead upstream must not block the other five, and feed_meta is updated with
  *  an "error" status (not silently skipped) so staleness is visible at /health,
@@ -280,6 +290,7 @@ export async function refreshAllFeeds(
       }
       const text = await fetchWithRetry(url);
       const lines = src.format === "urlhaus-csv-online" ? parseUrlhausOnline(text) : parseLines(text);
+      if (src.format === undefined) await refuseShrunkList(db, src, lines.length);
       return src.kind === "d1" ? refreshD1Feed(db, src, lines, now) : refreshKvFeed(db, kv, src, lines, now);
     }),
   );

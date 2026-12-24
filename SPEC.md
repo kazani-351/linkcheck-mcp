@@ -180,7 +180,6 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
     {"source":"homograph","hit":true,"severity":"suspicious"}
   ],
   "virustotal": {"available": true, "malicious": 0, "suspicious": 0} ,
-  "feed_ages": {"TIF":"6h","URLhaus":"6h"},
   "degraded": []   // e.g. ["URLhaus feed unavailable"]
 }
 ```
@@ -235,7 +234,7 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 - **Non-HTTP scheme** (`ftp:`, `mailto:`): rejected with clear error. `javascript:`/`data:` → flagged DANGEROUS (not a fetch).
 - **Private/internal IP target** (SSRF attempt): resolution refused → `SUSPICIOUS` (`degraded: target resolves to private range`). Never fetched.
 - **Allowlisted but feed-listed** (v1.1): `SAFE` + loud warning note (allowlist wins, conflict surfaced).
-- **Feed stale (cron failed):** serve last-good. Once a list's last good refresh is over **50 h** old (one failed day plus margin), every check adds it to `degraded`, so the verdict is at least `SUSPICIOUS`. A download that is empty or isn't a list counts as a failed refresh. (`feed_ages` was never built; `/health` shows the dates.)
+- **Feed stale (cron failed):** serve last-good. Once a list's last good refresh is over **50 h** old (one failed day plus margin), every check adds it to `degraded`, so the verdict is at least `SUSPICIOUS`. A download that is empty, isn't a list, or lost more than half a HaGeZi list's entries counts as a failed refresh. (`feed_ages` was never built; `/health` shows the dates.)
 - **Cold start (fresh deploy, D1 empty):** run `POST /admin/refresh-feeds` after the first deploy; until then checks return `degraded` naming each missing list — never false `SAFE`.
 
 ---
