@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "./index.ts";
-import { _resetBlobCacheForTests } from "./feeds.ts";
+import { _resetBlobCacheForTests, toSortedBlob } from "./feeds.ts";
+import { FEED_SOURCES } from "./refresh.ts";
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 const ENV = { MCP_BEARER_TOKEN: "test-secret", OWNER_TOKEN: "test-secret" };
@@ -14,7 +15,35 @@ const VT_KEY = process.env.VT_TEST_KEY; // live-gated, see virustotal.test.ts
 // response DTO), not the feed data itself (that's feeds.test.ts, against real
 // D1 query shape). "example.com" is planted as a shortener + exact-URL hit so a
 // real (non-production) resolve exercises every code path in checkOneUrl.
-function fakeEnv() {
+// Every blob present (a missing one now degrades the check), filler where a test
+// doesn't care, plus the stream mode /health probes with. null = blob deleted.
+function blobKv(overrides: Record<string, string | null> = {}) {
+  const store: Record<string, string | null> = {
+    "feed:urlhaus": toSortedBlob(["https://filler.invalid/"]),
+    "feed:tif-domains": toSortedBlob(["filler.invalid"]),
+    "feed:tif-ips": toSortedBlob(["192.0.2.255"]),
+    "feed:entropy-nrd": toSortedBlob(["filler.invalid"]),
+    ...overrides,
+  };
+  return {
+    async get(key: string, opts?: { type: "stream" }) {
+      const v = store[key] ?? null;
+      if (opts?.type === "stream") return v === null ? null : new Blob([v]).stream();
+      return v;
+    },
+    async put() {}, // no-op — refresh.test.ts covers real KV-write semantics
+  };
+}
+
+type MetaRow = { source: string; last_status: string; last_ok?: number | null };
+const HOUR = 60 * 60 * 1000;
+
+/** Every feed refreshed just now: the healthy baseline. `overrides` replace rows by source. */
+function freshMeta(...overrides: MetaRow[]): MetaRow[] {
+  return FEED_SOURCES.map((f) => overrides.find((o) => o.source === f.name) ?? { source: f.name, last_status: "ok", last_ok: Date.now() });
+}
+
+function fakeEnv(feedMeta: MetaRow[] = freshMeta()) {
   return {
     MCP_BEARER_TOKEN: "test-secret",
     OWNER_TOKEN: "test-secret",
@@ -24,6 +53,7 @@ function fakeEnv() {
           bind(...values: unknown[]) {
             return {
               async all<T>() {
+                if (sql.includes("FROM feed_meta")) return { results: feedMeta as T[] };
                 if (sql.includes("feed_domains") && values[0] === "example.com") {
                   return { results: [{ domain: "example.com", source: "TEST-Shortener" }] as T[] };
                 }
@@ -39,11 +69,8 @@ function fakeEnv() {
         };
       },
     },
-    VERDICT_CACHE: {
-      // Only the URLhaus exact-URL hit; TIF-domain/IP hits are tested in feeds.test.ts
-      async get(key: string) { return key === "feed:urlhaus" ? "#sorted-v1\nhttps://example.com/" : null; },
-      async put() {}, // no-op — refresh.test.ts covers real KV-write semantics
-    },
+    // Only the URLhaus exact-URL hit; TIF-domain/IP hits are tested in feeds.test.ts
+    VERDICT_CACHE: blobKv({ "feed:urlhaus": toSortedBlob(["https://example.com/"]) }),
   };
 }
 
@@ -150,9 +177,157 @@ test("brand assets are public: SVG favicon and real PNG bytes", async () => {
 });
 
 test("/health returns ok without auth", async () => {
-  const res = await worker.fetch(new Request("http://localhost/health"), ENV, ctx);
+  const res = await worker.fetch(new Request("http://localhost/health"), fakeEnv(), ctx);
   assert.equal(res.status, 200);
-  assert.equal((await res.json() as { status: string }).status, "ok");
+  const body = await res.json() as { status: string; blobs: Record<string, string> };
+  assert.equal(body.status, "ok");
+  assert.deepEqual(Object.values(body.blobs), ["ok", "ok", "ok", "ok"]);
+});
+
+test("/health says degraded and names the blob when feed:urlhaus is missing", async () => {
+  const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": null }) };
+  const res = await worker.fetch(new Request("http://localhost/health"), env, ctx);
+  const body = await res.json() as { status: string; blobs: Record<string, string> };
+  assert.equal(body.status, "degraded");
+  assert.equal(body.blobs["feed:urlhaus"], "missing");
+  assert.equal(body.blobs["feed:tif-domains"], "ok");
+});
+
+test("/health stays ok when every feed's last refresh was ok", async () => {
+  const env = fakeEnv(freshMeta());
+  const body = await (await worker.fetch(new Request("http://localhost/health"), env, ctx)).json() as { status: string };
+  assert.equal(body.status, "ok");
+});
+
+test("/health says degraded when a feed's last refresh failed, even though its old blob is still there", async () => {
+  const env = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 502", last_ok: Date.now() }));
+  const res = await worker.fetch(new Request("http://localhost/health"), env, ctx);
+  assert.equal(res.status, 200);
+  const body = await res.json() as { status: string; blobs: Record<string, string> };
+  assert.equal(body.status, "degraded");
+  assert.deepEqual(Object.values(body.blobs), ["ok", "ok", "ok", "ok"]); // blobs fine: only feed_meta caught it
+});
+
+test("/health says degraded when feed_meta can't be read", async () => {
+  const env = fakeEnv();
+  env.FEEDS_DB.prepare = () => { throw new Error("D1 down"); };
+  const body = await (await worker.fetch(new Request("http://localhost/health"), env, ctx)).json() as { status: string };
+  assert.equal(body.status, "degraded");
+});
+
+// Deterministic web for /check: canned HEAD responses per URL, DoH answers with
+// an IP on no feed. Anything else is a test bug, so it throws.
+function withFakeWeb<T>(pages: Record<string, Response>, run: () => Promise<T>): Promise<T> {
+  return withFetch(async (input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://cloudflare-dns.com/")) {
+      return Response.json({ Answer: [{ type: 1, data: "198.51.100.20" }] });
+    }
+    const page = pages[url];
+    if (!page) throw new Error(`unexpected fetch: ${url}`);
+    return page.clone();
+  }, run);
+}
+
+/** Swaps globalThis.fetch for `impl` while `run` runs, restoring it after. */
+async function withFetch<T>(impl: (input: RequestInfo | URL) => Promise<Response>, run: () => Promise<T>): Promise<T> {
+  const original = globalThis.fetch;
+  globalThis.fetch = impl as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+async function postCheck(url: string, env: ReturnType<typeof fakeEnv>) {
+  const res = await worker.fetch(
+    new Request("http://localhost/check", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+      body: JSON.stringify({ url }),
+    }),
+    env,
+    ctx,
+  );
+  return res.json() as Promise<{ verdict: string; degraded: string[]; finalUrl: string; feedSignals: Array<{ type: string; matchedValue: string }> }>;
+}
+
+// The production-shaped AC1 case: the refresh kept failing, but yesterday's blob
+// is still in KV, so the lookup itself works. Age of the last good refresh decides.
+test("/check is not SAFE when an old blob is still there but the last good refresh is over 48h old", async () => {
+  const pages = { "https://clean.example/": new Response(null, { status: 200 }) };
+  await withFakeWeb(pages, async () => {
+    _resetBlobCacheForTests();
+    const stale = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 49 * HOUR }));
+    const r = await postCheck("https://clean.example/", stale);
+    assert.notEqual(r.verdict, "SAFE");
+    assert.ok(r.degraded.some((d) => /^URLhaus feed stale \(last good refresh 49h ago\)/.test(d)), JSON.stringify(r.degraded));
+  });
+});
+
+test("/check stays SAFE inside the 48h window, and a cron that stopped running is caught too", async () => {
+  const pages = { "https://clean.example/": new Response(null, { status: 200 }) };
+  await withFakeWeb(pages, async () => {
+    _resetBlobCacheForTests();
+    const recent = fakeEnv(freshMeta({ source: "URLhaus", last_status: "error: fetch -> HTTP 503", last_ok: Date.now() - 47 * HOUR }));
+    assert.equal((await postCheck("https://clean.example/", recent)).verdict, "SAFE");
+
+    // No failure recorded at all — the cron just never ran — and the status still says ok.
+    const stopped = fakeEnv(freshMeta({ source: "HaGeZi-TIF-ips", last_status: "ok", last_ok: Date.now() - 72 * HOUR }));
+    const r = await postCheck("https://clean.example/", stopped);
+    assert.notEqual(r.verdict, "SAFE");
+    assert.ok(r.degraded.some((d) => d.startsWith("HaGeZi-TIF-ips feed stale")));
+
+    // A feed with no successful refresh on record (null after the 0004 backfill, or no row).
+    const never = fakeEnv(freshMeta({ source: "HaGeZi-Shortener", last_status: "error: x", last_ok: null }));
+    assert.ok((await postCheck("https://clean.example/", never)).degraded.some((d) => d.startsWith("HaGeZi-Shortener feed stale (no successful refresh")));
+  });
+});
+
+test("/health says degraded when a feed's last good refresh is over 48h old, even with status ok", async () => {
+  const env = fakeEnv(freshMeta({ source: "HaGeZi-TIF-ips", last_status: "ok", last_ok: Date.now() - 72 * HOUR }));
+  const body = await (await worker.fetch(new Request("http://localhost/health"), env, ctx)).json() as { status: string; stale: string[] };
+  assert.equal(body.status, "degraded");
+  assert.deepEqual(body.stale, ["HaGeZi-TIF-ips feed stale (last good refresh 72h ago)"]);
+});
+
+test("/check never says SAFE when feed:urlhaus is deleted or unparseable", async () => {
+  const pages = { "https://clean.example/": new Response(null, { status: 200 }) };
+  await withFakeWeb(pages, async () => {
+    // Control: with every blob intact this URL is SAFE, so the change below is
+    // what moves the verdict.
+    _resetBlobCacheForTests();
+    assert.equal((await postCheck("https://clean.example/", fakeEnv())).verdict, "SAFE");
+
+    for (const [blob, reason] of [[null, "missing"], ["<html>not a feed</html>", "unparseable"], [toSortedBlob([]), "empty"]] as const) {
+      _resetBlobCacheForTests();
+      const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": blob }) };
+      const r = await postCheck("https://clean.example/", env);
+      assert.notEqual(r.verdict, "SAFE", `blob ${reason}: must not be SAFE`);
+      assert.ok(r.degraded.some((d) => d.startsWith("URLhaus feed unavailable") && d.includes(reason)), `blob ${reason}: degraded should name URLhaus, got ${JSON.stringify(r.degraded)}`);
+    }
+  });
+});
+
+test("URLhaus matches a listed GitHub release link that redirects to the asset host", async () => {
+  // A real feed:urlhaus entry (2026-10-26). GitHub answers it with a 302 to
+  // release-assets.githubusercontent.com, which URLhaus does not list, so a
+  // final-URL-only lookup missed it (SUSPICIOUS, no URLhaus signal, in prod).
+  const listed = "https://github.com/0290192029/apartment-price-predictor/releases/download/v1.0/Soft.zip";
+  const asset = "https://release-assets.githubusercontent.com/github-production-release-asset/919196134/321e981b-85c8-4996-a162-a15df642e99a?sp=r&sig=test";
+  const pages = {
+    [listed]: new Response(null, { status: 302, headers: { location: asset } }),
+    [asset]: new Response(null, { status: 200 }),
+  };
+  await withFakeWeb(pages, async () => {
+    _resetBlobCacheForTests();
+    const env = { ...fakeEnv(), VERDICT_CACHE: blobKv({ "feed:urlhaus": toSortedBlob([listed]) }) };
+    const r = await postCheck(listed, env);
+    assert.equal(r.finalUrl, asset, "the redirect should have been followed");
+    assert.equal(r.verdict, "DANGEROUS");
+    assert.ok(r.feedSignals.some((f) => f.type === "urlhaus_exact_url" && f.matchedValue === listed));
+  });
 });
 
 test("POST /mcp without bearer -> 401", async () => {
@@ -273,7 +448,7 @@ test("check_url skips DoH and checks the feed directly for an IP-literal host", 
   // address so the resolver's SSRF guard short-circuits BEFORE any network
   // fetch (private_host), keeping the test instant — same pattern as the
   // heuristics test above, not a real network probe.
-  env.VERDICT_CACHE = { async get(key: string) { return key === "feed:tif-ips" ? "169.254.169.254\nother.ip" : null; } };
+  env.VERDICT_CACHE = blobKv({ "feed:tif-ips": toSortedBlob(["169.254.169.254", "other.ip"]) });
   const res = await worker.fetch(
     mcpReq(
       { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "check_url", arguments: { url: "http://169.254.169.254/x" } } },
@@ -403,14 +578,8 @@ test("check_text description warns excerpts are data and SAFE doesn't cover hidd
 // wiring to refreshAllFeeds). A temporary global fetch override keeps this fast
 // and independent of real network / the live feed sources being reachable.
 
-async function withFakeFetch<T>(canned: string, run: () => Promise<T>): Promise<T> {
-  const original = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(canned)) as typeof fetch;
-  try {
-    return await run();
-  } finally {
-    globalThis.fetch = original;
-  }
+function withFakeFetch<T>(canned: string, run: () => Promise<T>): Promise<T> {
+  return withFetch(async () => new Response(canned), run);
 }
 
 test("POST /admin/refresh-feeds without auth -> 401", async () => {

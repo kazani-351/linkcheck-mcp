@@ -12,14 +12,18 @@ import {
   lookupTld,
   lookupDomainInBlob,
   lookupInBlob,
+  lookupFirstInBlob,
+  probeBlob,
   type FeedHit,
+  type MinimalD1,
+  type StreamKV,
   type WritableD1,
   type WritableKV,
 } from "./feeds.ts";
 import { computeVerdict, type Verdict } from "./scorer.ts";
 import { checkVirusTotal } from "./virustotal.ts";
 import { checkJev } from "./jev.ts";
-import { refreshAllFeeds } from "./refresh.ts";
+import { refreshAllFeeds, FEED_SOURCES, staleFeeds, type FeedMetaRow } from "./refresh.ts";
 import { landingHtml, SERVER_CARD_JSON, LINK_HEADER, LLMS_TXT } from "./landing.ts";
 import { VERSION, PROD_ORIGIN } from "./meta.ts";
 import { LOGO_SVG, MARK_SVG, OG_PNG_B64, APPLE_ICON_PNG_B64, ICON_256_PNG_B64 } from "./brand-assets.ts";
@@ -84,7 +88,7 @@ interface Env {
   // closed — unset means nobody gets either.
   OWNER_TOKEN?: string;
   FEEDS_DB?: WritableD1;
-  VERDICT_CACHE?: WritableKV;
+  VERDICT_CACHE?: WritableKV & StreamKV;
   VIRUSTOTAL_API_KEY?: string;
   URLHAUS_AUTH_KEY?: string;
   TYPESAFE_API_KEY?: string;
@@ -93,6 +97,21 @@ interface Env {
 // Jev P(yes) at or above this flags brand impersonation. High on purpose: a
 // model signal only ever adds SUSPICIOUS, so false positives cost trust.
 const JEV_IMPERSONATION_THRESHOLD = 0.9;
+
+/** A KV feed that can't be read degrades the check (verdict at least
+ *  SUSPICIOUS, reason names the feed) instead of reading as "not listed". */
+async function blobLookup(
+  source: string,
+  degraded: string[],
+  lookup: (source: string) => Promise<FeedHit | null>,
+): Promise<FeedHit | null> {
+  try {
+    return await lookup(source);
+  } catch (e) {
+    degraded.push(`${source} feed unavailable (${(e as Error).message})`);
+    return null;
+  }
+}
 
 // Shared by check_url and check_text — resolve, clean, heuristically inspect, and
 // check threat feeds for one URL. useVirusTotal defaults true (check_url's
@@ -119,6 +138,9 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
   if (hostname && env.FEEDS_DB && env.VERDICT_CACHE) {
     const db = env.FEEDS_DB;
     const kv = env.VERDICT_CACHE;
+    // Started now, awaited after the lookups: an old blob still answers lookups,
+    // so only the age of the last good refresh can say the answer is out of date.
+    const stale = feedStaleness(db);
 
     // If the host is already a literal IP, there's nothing to resolve — skip the
     // pointless DoH call and check that IP directly (real bug found+fixed via
@@ -127,12 +149,17 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     // never meant to resolve — see CLAUDE.md).
     const hostIsIpLiteral = isIpLiteral(hostname);
 
+    // Every URL the request passed through, not only the last: URLhaus lists the
+    // link people share (36% of it is github.com/.../releases/download/...),
+    // which then redirects to an asset host URLhaus doesn't list.
+    const urlhausCandidates = [...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl])];
+
     const [exactUrlHit, shortenerHit, tldHit, tifDomainHit, nrdHit, dns] = await Promise.all([
-      lookupInBlob(kv, "feed:urlhaus", resolved.finalUrl, "URLhaus"),
+      blobLookup("URLhaus", degraded, (src) => lookupFirstInBlob(kv, "feed:urlhaus", urlhausCandidates, src)),
       lookupDomain(db, hostname),
       lookupTld(db, hostname),
-      lookupDomainInBlob(kv, "feed:tif-domains", hostname, "HaGeZi-TIF-domains"),
-      lookupDomainInBlob(kv, "feed:entropy-nrd", hostname, "HaGeZi-Entropy-NRD"),
+      blobLookup("HaGeZi-TIF-domains", degraded, (src) => lookupDomainInBlob(kv, "feed:tif-domains", hostname, src)),
+      blobLookup("HaGeZi-Entropy-NRD", degraded, (src) => lookupDomainInBlob(kv, "feed:entropy-nrd", hostname, src)),
       hostIsIpLiteral ? Promise.resolve({ ip: hostname.replace(/^\[|\]$/g, "") }) : resolveIp(hostname),
     ]);
 
@@ -145,9 +172,11 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     if ("degraded" in dns && dns.degraded) degraded.push(dns.degraded);
     resolvedIp = dns.ip;
     if (dns.ip) {
-      const ipHit = await lookupInBlob(kv, "feed:tif-ips", dns.ip, "HaGeZi-TIF-ips");
+      const ip = dns.ip;
+      const ipHit = await blobLookup("HaGeZi-TIF-ips", degraded, (src) => lookupInBlob(kv, "feed:tif-ips", ip, src));
       if (ipHit) feedSignals.push({ ...ipHit, type: "threat_intel_ip" });
     }
+    degraded.push(...(await stale));
   } else if (hostname) {
     degraded.push("feed lookups skipped: D1/KV bindings not configured");
   }
@@ -465,18 +494,60 @@ function createServer(env: Env): McpServer {
 
 export { createServer };
 
-async function readFeedMeta(env: Env): Promise<unknown> {
+async function queryFeedMeta(db: MinimalD1): Promise<FeedMetaRow[]> {
+  const { results } = await db.prepare("SELECT source, last_refresh, last_status, entry_count, last_ok FROM feed_meta").bind().all<FeedMetaRow>();
+  return results;
+}
+
+async function readFeedMeta(env: Env): Promise<FeedMetaRow[] | string> {
   if (!env.FEEDS_DB) return "unavailable (D1 not bound)";
   try {
-    const { results } = await env.FEEDS_DB.prepare(
-      "SELECT source, last_refresh, last_status, entry_count FROM feed_meta",
-    )
-      .bind()
-      .all();
-    return results;
+    return await queryFeedMeta(env.FEEDS_DB);
   } catch (e) {
     return `error reading feed_meta: ${(e as Error).message}`;
   }
+}
+
+// Every check reads feed freshness, so check_text's 20 URLs would be 20 D1 reads.
+// One in-flight read per isolate (and per binding, for test isolation), reused
+// for 5 min; a failed read is evicted so the next check tries again.
+const FRESHNESS_TTL_MS = 5 * 60 * 1000;
+const freshnessCache = new WeakMap<object, { at: number; rows: Promise<FeedMetaRow[]> }>();
+
+async function feedStaleness(db: MinimalD1): Promise<string[]> {
+  let cached = freshnessCache.get(db);
+  if (!cached || Date.now() - cached.at >= FRESHNESS_TTL_MS) {
+    const entry = { at: Date.now(), rows: queryFeedMeta(db) };
+    freshnessCache.set(db, entry);
+    entry.rows.catch(() => {
+      if (freshnessCache.get(db) === entry) freshnessCache.delete(db);
+    });
+    cached = entry;
+  }
+  try {
+    return staleFeeds(await cached.rows, Date.now());
+  } catch (e) {
+    return [`feed freshness unknown (${(e as Error).message})`];
+  }
+}
+
+// Every KV-tier feed the refresh writes, so a new one can't be missed here.
+const BLOB_KEYS = FEED_SOURCES.flatMap((s) => (s.kind === "kv" && s.kvKey ? [s.kvKey] : []));
+
+// /health is public and each probe is a KV read, which shares the free 100K/day
+// read quota with the feed lookups. Cached per isolate (and per binding, so tests
+// with different fakes don't share) to stop /health spam from starving /check.
+const BLOB_STATUS_TTL_MS = 5 * 60 * 1000;
+const blobStatusCache = new WeakMap<object, { at: number; status: Promise<Record<string, string>> }>();
+
+async function readBlobStatus(env: Env): Promise<Record<string, string> | string> {
+  if (!env.VERDICT_CACHE) return "unavailable (KV not bound)";
+  const kv = env.VERDICT_CACHE;
+  const cached = blobStatusCache.get(kv);
+  if (cached && Date.now() - cached.at < BLOB_STATUS_TTL_MS) return cached.status;
+  const status = Promise.all(BLOB_KEYS.map(async (k) => [k, await probeBlob(kv, k)] as const)).then(Object.fromEntries);
+  blobStatusCache.set(kv, { at: Date.now(), status });
+  return status;
 }
 
 export default {
@@ -517,8 +588,16 @@ export default {
     }
 
     if (pathname === "/health") {
+      // feed_meta says what the last refresh wrote; blobs says whether the KV
+      // copies the checks read are actually usable right now. Either one failing
+      // is "degraded": a feed whose refresh failed still has its old blob, so the
+      // blob check alone would report ok while it goes stale.
+      const [blobs, feeds] = await Promise.all([readBlobStatus(env), readFeedMeta(env)]);
+      const blobsOk = typeof blobs === "object" && Object.values(blobs).every((v) => v === "ok");
+      const feedsOk = Array.isArray(feeds) && feeds.every((f) => f.last_status === "ok");
+      const stale = Array.isArray(feeds) ? staleFeeds(feeds, Date.now()) : [];
       return Response.json(
-        { status: "ok", service: "linkcheck-mcp", version: VERSION, feeds: await readFeedMeta(env) },
+        { status: blobsOk && feedsOk && stale.length === 0 ? "ok" : "degraded", service: "linkcheck-mcp", version: VERSION, feeds, stale, blobs },
         { headers: { link: LINK_HEADER } },
       );
     }

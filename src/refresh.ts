@@ -10,6 +10,15 @@
 import { toSortedBlob, type WritableD1, type WritableKV } from "./feeds.ts";
 
 const FETCH_TIMEOUT_MS = 30_000;
+// The cron runs once a day, so a single blip upstream would leave a feed a full
+// day stale. One retry after a short pause covers transient errors (network,
+// timeout, 5xx, 429); a 4xx like a bad key (401/403) or a moved feed (404) won't
+// change in 2s and isn't retried. A feed that fails for good is reported as one
+// (feed_meta + console.error).
+const RETRY_DELAY_MS = 2_000;
+// Past this, a feed's data is too old to back a SAFE: the cron is daily, so 48h
+// is two missed refreshes in a row (one failed day keeps yesterday's list in use).
+export const STALE_AFTER_MS = 48 * 60 * 60 * 1000;
 // D1's real limit is 100 bound parameters per query (verified against docs AND
 // hit live in production — a prior guess of 400 rows/statement, based on
 // vanilla SQLite's much higher 999-variable default, failed for real on
@@ -88,11 +97,25 @@ export interface FetchFn {
   (url: string): Promise<string>;
 }
 
+/** A non-2xx feed response; `status` lets the refresh tell transient from permanent. */
+export class FeedHttpError extends Error {
+  status: number;
+  constructor(url: string, status: number) {
+    super(`fetch ${url} -> HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+/** Anything that isn't an HTTP answer (network error, timeout) is transient, as are 5xx and 429. */
+function isTransient(e: unknown): boolean {
+  return !(e instanceof FeedHttpError) || e.status >= 500 || e.status === 429;
+}
+
 /** Default fetcher: real network, strips comment/blank lines. Injectable so
  *  diff/write logic below can be unit-tested without hitting the internet. */
 export const defaultFetchFeedText: FetchFn = async (url: string): Promise<string> => {
   const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`fetch ${url} -> HTTP ${res.status}`);
+  if (!res.ok) throw new FeedHttpError(url, res.status);
   return res.text();
 };
 
@@ -192,8 +215,8 @@ async function refreshD1Feed(db: WritableD1, src: FeedSource, freshLines: string
   }
 
   await db
-    .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count) VALUES (?, ?, 'ok', ?)")
-    .bind(src.name, now, fresh.size)
+    .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count, last_ok) VALUES (?, ?, 'ok', ?, ?)")
+    .bind(src.name, now, fresh.size, now)
     .run();
 
   return { source: src.name, status: "ok", entryCount: fresh.size, added: added.length, removed: removed.length };
@@ -203,8 +226,8 @@ async function refreshD1Feed(db: WritableD1, src: FeedSource, freshLines: string
 async function refreshKvFeed(db: WritableD1, kv: WritableKV, src: FeedSource, freshLines: string[], now: number): Promise<RefreshOutcome> {
   await kv.put(src.kvKey!, toSortedBlob(freshLines));
   await db
-    .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count) VALUES (?, ?, 'ok', ?)")
-    .bind(src.name, now, freshLines.length)
+    .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count, last_ok) VALUES (?, ?, 'ok', ?, ?)")
+    .bind(src.name, now, freshLines.length, now)
     .run();
   return { source: src.name, status: "ok", entryCount: freshLines.length };
 }
@@ -219,7 +242,20 @@ export async function refreshAllFeeds(
   now: number,
   fetchText: FetchFn = defaultFetchFeedText,
   secrets: FeedSecrets = {},
+  retryDelayMs: number = RETRY_DELAY_MS,
 ): Promise<RefreshOutcome[]> {
+  // Retries the download only, and only a transient failure: a missing secret,
+  // an unparseable 200 or a 4xx won't change on a second try.
+  const fetchWithRetry = async (url: string): Promise<string> => {
+    try {
+      return await fetchText(url);
+    } catch (e) {
+      if (!isTransient(e)) throw e;
+      await new Promise((r) => setTimeout(r, retryDelayMs));
+      return fetchText(url);
+    }
+  };
+
   const results = await Promise.allSettled(
     FEED_SOURCES.map(async (src): Promise<RefreshOutcome> => {
       let url = src.url;
@@ -228,7 +264,7 @@ export async function refreshAllFeeds(
         if (!key) throw new Error(`${src.secret} secret not set (wrangler secret put ${src.secret})`);
         url = url.replace("{secret}", encodeURIComponent(key));
       }
-      const text = await fetchText(url);
+      const text = await fetchWithRetry(url);
       const lines = src.format === "urlhaus-csv-online" ? parseUrlhausOnline(text) : parseLines(text);
       return src.kind === "d1" ? refreshD1Feed(db, src, lines, now) : refreshKvFeed(db, kv, src, lines, now);
     }),
@@ -245,12 +281,16 @@ export async function refreshAllFeeds(
         if (!key) continue;
         message = message.split(key).join("[redacted]").split(encodeURIComponent(key)).join("[redacted]");
       }
+      // refreshAllFeeds never throws, so without this a failed feed leaves no
+      // trace in Workers Logs; feed_meta alone is only seen if someone reads /health.
+      console.error(`feed refresh failed: ${src.name}: ${message}`);
       // Record the failure in feed_meta too — a source that's been failing for
       // days should be visible at /health, not indistinguishable from "fresh".
       try {
         await db
-          .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count) VALUES (?, ?, ?, COALESCE((SELECT entry_count FROM feed_meta WHERE source = ?), 0))")
-          .bind(src.name, now, `error: ${message}`, src.name)
+          // entry_count and last_ok carry over: the old blob is still what's served.
+          .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count, last_ok) VALUES (?, ?, ?, COALESCE((SELECT entry_count FROM feed_meta WHERE source = ?), 0), (SELECT last_ok FROM feed_meta WHERE source = ?))")
+          .bind(src.name, now, `error: ${message}`, src.name, src.name)
           .run();
       } catch {
         /* feed_meta write itself failed — the allSettled result below still surfaces the original error */
@@ -258,4 +298,24 @@ export async function refreshAllFeeds(
       return { source: src.name, status: "error" as const, entryCount: 0, error: message };
     }),
   );
+}
+
+export interface FeedMetaRow {
+  source: string;
+  last_refresh?: number;
+  last_status: string;
+  entry_count?: number;
+  last_ok?: number | null;
+}
+
+/** One line per declared feed whose last successful refresh is missing or older
+ *  than STALE_AFTER_MS. Goes into a check's degraded[] (so never SAFE) and /health. */
+export function staleFeeds(rows: FeedMetaRow[], now: number): string[] {
+  const out: string[] = [];
+  for (const { name } of FEED_SOURCES) {
+    const lastOk = rows.find((r) => r.source === name)?.last_ok;
+    if (lastOk == null) out.push(`${name} feed stale (no successful refresh on record)`);
+    else if (now - lastOk > STALE_AFTER_MS) out.push(`${name} feed stale (last good refresh ${Math.floor((now - lastOk) / 3_600_000)}h ago)`);
+  }
+  return out;
 }

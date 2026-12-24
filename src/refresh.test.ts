@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { refreshAllFeeds, FEED_SOURCES, type FetchFn } from "./refresh.ts";
+import { refreshAllFeeds, FEED_SOURCES, FeedHttpError, type FetchFn } from "./refresh.ts";
 import type { WritableD1, WritableKV } from "./feeds.ts";
 
 // In-memory fake that understands the exact SQL shapes refresh.ts issues —
@@ -59,13 +59,16 @@ function fakeD1(seed: { feed_domains?: Row[]; feed_tlds?: Row[]; feed_meta?: Row
                 return { success: true };
               }
               if (sql.includes("INSERT OR REPLACE INTO feed_meta")) {
+                // Two shapes: success binds (source, now, count, now); failure binds
+                // (source, now, status, …) and COALESCEs entry_count + last_ok from the old row.
                 const [source, lastRefresh, ...rest] = values as [string, number, ...unknown[]];
-                const lastStatus = sql.includes("COALESCE") ? (rest[0] as string) : (rest[0] as string);
-                const entryCount = sql.includes("COALESCE")
-                  ? tables.feed_meta.find((r) => r.source === source)?.entry_count ?? 0
-                  : rest[1];
+                const failed = sql.includes("COALESCE");
+                const prev = tables.feed_meta.find((r) => r.source === source);
+                const row = failed
+                  ? { last_status: rest[0], entry_count: prev?.entry_count ?? 0, last_ok: prev?.last_ok ?? null }
+                  : { last_status: "ok", entry_count: rest[0], last_ok: rest[1] };
                 tables.feed_meta = tables.feed_meta.filter((r) => r.source !== source);
-                tables.feed_meta.push({ source, last_refresh: lastRefresh, last_status: lastStatus, entry_count: entryCount } as Row);
+                tables.feed_meta.push({ source, last_refresh: lastRefresh, ...row } as Row);
                 return { success: true };
               }
               return { success: true };
@@ -188,7 +191,8 @@ test("KV feed: full-blob overwrite, no diff logic", async () => {
   assert.equal(kv.store.get("feed:tif-domains"), "#sorted-v1\nevil-a.com\nevil-b.com\nevil-c.com");
 });
 
-test("one failing source does not block the other five (Promise.allSettled isolation)", async () => {
+test("one failing source does not block the other five (Promise.allSettled isolation)", async (t) => {
+  t.mock.method(console, "error", () => {});
   const db = fakeD1();
   const kv = fakeKv();
   const fetchText: FetchFn = async (url) => {
@@ -197,7 +201,7 @@ test("one failing source does not block the other five (Promise.allSettled isola
     return "example.com\n";
   };
 
-  const results = await refreshAllFeeds(db, kv, 1000, fetchText, SECRETS);
+  const results = await refreshAllFeeds(db, kv, 1000, fetchText, SECRETS, 0);
   assert.equal(results.length, FEED_SOURCES.length);
 
   const failed = results.find((r) => r.source === "URLhaus")!;
@@ -208,7 +212,8 @@ test("one failing source does not block the other five (Promise.allSettled isola
   assert.ok(others.every((r) => r.status === "ok"), "every other source should still succeed");
 });
 
-test("a failed source writes an error status to feed_meta, not silently skipped", async () => {
+test("a failed source writes an error status to feed_meta, not silently skipped", async (t) => {
+  t.mock.method(console, "error", () => {});
   const db = fakeD1({ feed_meta: [{ source: "URLhaus", last_refresh: 1, last_status: "ok", entry_count: 99 }] });
   const kv = fakeKv();
   const fetchText: FetchFn = async (url) => {
@@ -217,7 +222,7 @@ test("a failed source writes an error status to feed_meta, not silently skipped"
     return "example.com\n";
   };
 
-  await refreshAllFeeds(db, kv, 2000, fetchText, SECRETS);
+  await refreshAllFeeds(db, kv, 2000, fetchText, SECRETS, 0);
   const meta = db.tables.feed_meta.find((r) => r.source === "URLhaus")!;
   assert.match(meta.last_status as string, /error: timeout/);
   assert.equal(meta.last_refresh, 2000);
@@ -306,4 +311,117 @@ test("URLhaus: a 200 that isn't the export, or has no online rows, is an error a
     assert.equal(outcome.status, "error");
     assert.equal(kv.store.get("feed:urlhaus"), "#sorted-v1\nhttp://kept.example/", "existing blob must not be wiped");
   }
+});
+
+test("retry: a download that fails once then succeeds is ok, with no error logged", async (t) => {
+  const err = t.mock.method(console, "error", () => {});
+  const db = fakeD1();
+  const kv = fakeKv();
+  let tifCalls = 0;
+  const fetchText: FetchFn = async (url) => {
+    if (srcFor(url).name === "HaGeZi-TIF-domains" && ++tifCalls === 1) throw new Error("fetch -> HTTP 503");
+    return "example.com\n";
+  };
+
+  const results = await refreshAllFeeds(db, kv, 1000, fetchText, SECRETS, 0);
+  assert.equal(tifCalls, 2);
+  assert.equal(results.find((r) => r.source === "HaGeZi-TIF-domains")!.status, "ok");
+  assert.equal(kv.store.get("feed:tif-domains")?.includes("example.com"), true);
+  // (URLhaus logs its own error here: "example.com" isn't a URLhaus export.)
+  assert.ok(!err.mock.calls.some((c) => String(c.arguments[0]).includes("HaGeZi-TIF-domains")), "a recovered feed must not log an error");
+});
+
+test("retry: waits retryDelayMs before the second attempt", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const times: number[] = [];
+  const fetchText: FetchFn = async (url) => {
+    if (srcFor(url).name !== "HaGeZi-Shortener") return "example.com\n";
+    times.push(Date.now());
+    throw new Error("down");
+  };
+
+  await refreshAllFeeds(fakeD1(), fakeKv(), 1000, fetchText, SECRETS, 50);
+  assert.equal(times.length, 2);
+  assert.ok(times[1] - times[0] >= 45, `gap was ${times[1] - times[0]}ms`);
+});
+
+test("retry: two failures give up after exactly 2 attempts and log one error with the key scrubbed", async (t) => {
+  const err = t.mock.method(console, "error", () => {});
+  const db = fakeD1();
+  let urlhausCalls = 0;
+  const fetchText: FetchFn = async (url) => {
+    if (srcFor(url).name !== "URLhaus") return "example.com\n";
+    urlhausCalls++;
+    throw new Error(`fetch ${url} -> HTTP 502`); // the real fetcher puts the keyed URL in its error
+  };
+
+  const results = await refreshAllFeeds(db, fakeKv(), 1000, fetchText, SECRETS, 0);
+  assert.equal(urlhausCalls, 2);
+  assert.equal(results.find((r) => r.source === "URLhaus")!.status, "error");
+  assert.equal(err.mock.callCount(), 1);
+  const logged = String(err.mock.calls[0].arguments[0]);
+  assert.match(logged, /feed refresh failed: URLhaus: .*HTTP 502/);
+  assert.ok(!logged.includes(SECRETS.URLHAUS_AUTH_KEY) && !logged.includes(encodeURIComponent(SECRETS.URLHAUS_AUTH_KEY)), "secret leaked into the log line");
+});
+
+test("retry: a missing secret or an unparseable 200 is not retried", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let calls = 0;
+  const notExport: FetchFn = async (url) => {
+    if (srcFor(url).name === "URLhaus") calls++;
+    return srcFor(url).name === "URLhaus" ? "<html>not the export</html>" : "example.com\n";
+  };
+  await refreshAllFeeds(fakeD1(), fakeKv(), 1000, notExport, SECRETS, 0);
+  assert.equal(calls, 1, "parse failure must not trigger a second download");
+
+  calls = 0;
+  await refreshAllFeeds(fakeD1(), fakeKv(), 1000, notExport, {}, 0);
+  assert.equal(calls, 0, "missing secret must not download at all");
+});
+
+// Through the real defaultFetchFeedText (global fetch stubbed), so the HTTP
+// status reaches the retry gate the way production sees it.
+async function urlhausAttempts(t: { mock: { method: Function } }, upstream: () => Promise<Response>): Promise<number> {
+  t.mock.method(console, "error", () => {});
+  let calls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (srcFor(String(input)).name !== "URLhaus") return new Response("example.com\n");
+    calls++;
+    return upstream();
+  }) as typeof fetch;
+  try {
+    await refreshAllFeeds(fakeD1(), fakeKv(), 1000, undefined, SECRETS, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+  return calls;
+}
+
+test("retry: a 401 (bad key) is permanent and not retried", async (t) => {
+  assert.equal(await urlhausAttempts(t, async () => new Response("unauthorized", { status: 401 })), 1);
+});
+
+test("retry: 404 is permanent too; 5xx, 429 and network errors are retried once", async (t) => {
+  assert.equal(await urlhausAttempts(t, async () => new Response("gone", { status: 404 })), 1);
+  assert.equal(await urlhausAttempts(t, async () => new Response("down", { status: 503 })), 2);
+  assert.equal(await urlhausAttempts(t, async () => new Response("slow down", { status: 429 })), 2);
+  assert.equal(await urlhausAttempts(t, async () => { throw new TypeError("fetch failed"); }), 2);
+  assert.equal(await urlhausAttempts(t, async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }), 2);
+});
+
+test("last_ok: a success sets it to now; a failure keeps the last success instead of overwriting it", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const db = fakeD1({ feed_meta: [{ source: "URLhaus", last_refresh: 500, last_status: "ok", entry_count: 99, last_ok: 500 }] });
+  const fetchText: FetchFn = async (url) => {
+    if (srcFor(url).name === "URLhaus") throw new FeedHttpError(url, 401);
+    return "example.com\n";
+  };
+
+  await refreshAllFeeds(db, fakeKv(), 2000, fetchText, SECRETS, 0);
+  const urlhaus = db.tables.feed_meta.find((r) => r.source === "URLhaus")!;
+  assert.equal(urlhaus.last_refresh, 2000, "last_refresh is the last attempt");
+  assert.equal(urlhaus.last_ok, 500, "a failed refresh must not move last_ok");
+  const shortener = db.tables.feed_meta.find((r) => r.source === "HaGeZi-Shortener")!;
+  assert.equal(shortener.last_ok, 2000, "a successful refresh sets last_ok");
 });
