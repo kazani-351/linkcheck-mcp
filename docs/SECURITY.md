@@ -2,7 +2,7 @@
 
 What linkcheck defends, from whom, and what it does not cover. To report a problem, follow [SECURITY.md](../SECURITY.md). Suspected open weaknesses go through private reporting and are not listed here.
 
-Last checked against the code: 2026-12-24, commit `a937074`. **(checked)** means our code enforces it, in the place named. A claim without that tag rests on Cloudflare or on the design.
+Last checked against the code: 2026-12-24, commit `3ecee1e`. **(checked)** means our code enforces it, in the place named. A claim without that tag rests on Cloudflare or on the design.
 
 ## Summary
 
