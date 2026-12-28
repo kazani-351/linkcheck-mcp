@@ -30,7 +30,7 @@ Principles: [docs/PRODUCT.md](docs/PRODUCT.md), [docs/DESIGN.md](docs/DESIGN.md)
 ## Run / test
 - **`wrangler dev` does NOT work on this machine** (macOS 12.6; workerd needs 13.5+). Do not rely on it locally.
 - **Local testing = `node --test 'src/*.test.ts'`** — Node runs the resolver and drives the web-standard `createMcpHandler` directly (synthetic `Request`s), no workerd. This is the primary local loop.
-- **Real Workers-runtime verification = deploy** (`wrangler deploy`, uploads to the edge — works on 12.6) then curl the live `*.kazani.workers.dev` URL.
+- **Real Workers-runtime verification = deploy, after merging to main** (`wrangler deploy`, uploads to the edge — works on 12.6) then curl the live `*.kazani.workers.dev` URL. A guard (`checks/predeploy.mjs`) refuses anything but a clean copy of GitHub's main, so unmerged code can only be tested in Node. The guard knows production by its `database_id`: if you ever point a branch at a test database, change `name` in `wrangler.jsonc` too, or it replaces the live Worker.
 - Golden acceptance set: SPEC.md §12.
 
 ## Definition of done (binding — SPEC.md SC10)
@@ -52,7 +52,7 @@ Code working is NOT done. v1 is done only when: **repo public + a BlogChain post
 - **Cross-domain-hop detection compares registrable domain (last-2-labels), never full hostname.** Apex↔www and same-domain subdomain moves are common, benign redirect patterns — exact-hostname comparison false-flagged real production sites (anthropic.com → www.anthropic.com). If you touch this logic, regression-test against a *different* real site than whatever broke it, not just the one example.
 - **When several unrelated checks fail identically (same error, same position), suspect the test harness before the product.** A shell `sed`/`echo` pipeline mangled an SSE+JSON response the same way across 7 different URLs — the tell was that the failure didn't vary with the input. Parse responses directly (Python `json.loads`, no intermediate shell text processing) when a curl pipeline result looks suspicious.
 - **`createMcpHandler`'s factory has no access to `env`/bindings** — only `{era, authInfo, requestInfo}`. To reach D1/KV from tool handlers, build the handler fresh inside `fetch()` with `createServer(env)` closing over `env`, not at module scope. This is the documented tradeoff for skipping `notify()`/list-changed support, which this project doesn't use.
-- **workerd needs macOS 13.5+**; this machine is 12.6, so `wrangler dev` errors out. Test via `node --test` (handler runs in Node) or deploy. See Run/test.
+- **workerd needs macOS 13.5+**; this machine is 12.6, so `wrangler dev` errors out. Test via `node --test` (handler runs in Node) or, once merged, deploy. See Run/test.
 - **`createMcpHandler` rejects requests with a 403 "Missing Host header"** — its DNS-rebinding guard. When driving it directly in Node tests, set a `host: "localhost"` header on the synthetic `Request`.
 - **Import shared modules with the `.ts` extension** (`from "./resolver.ts"`) — Node's native type-stripping requires it; `tsconfig` has `allowImportingTsExtensions`. `*.test.ts`/`*.probe.ts` are excluded from `tsc` (Node-runtime, not Workers-typed).
 - **JSON import attributes** (`import x from "./y.json" with { type: "json" }`) need `"module": "esnext"` (or node18+/nodenext) in tsconfig — `es2022` rejects the syntax. Harmless since wrangler's esbuild does the real bundling; `tsc` here is typecheck-only (`noEmit`).
