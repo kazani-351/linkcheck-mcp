@@ -6,6 +6,9 @@
   // punycode/IDN decoding in heuristics.ts (node:url domainToUnicode).
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  // Stops a deploy to the production database below unless it is a clean copy of
+  // GitHub's main. With your own database_id it does nothing (checks/predeploy.mjs).
+  "build": { "command": "node checks/predeploy.mjs" },
   "d1_databases": [
     {
       "binding": "FEEDS_DB",

@@ -17,6 +17,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test 'src/**/*.test.ts'",
+    "checks": "node --test 'checks/**/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
