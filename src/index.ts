@@ -475,6 +475,7 @@ function createServer(env: Env): McpServer {
           .describe("The skill's files: paths relative to the skill folder (SKILL.md at root) and their text content"),
         github_url: z
           .string()
+          .max(MAX_URL_CHARS)
           .optional()
           .describe("Public GitHub URL of the skill folder, e.g. https://github.com/owner/repo/tree/main/skills/name"),
         compact: z.boolean().optional().describe("Return only verdict, reason, source, digestSetHash, findings and degraded"),
