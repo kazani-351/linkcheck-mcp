@@ -83,6 +83,7 @@ curl -X POST https://<your-worker>.workers.dev/admin/refresh-feeds \
 ```bash
 npm install
 npm test          # node --test 'src/**/*.test.ts'
+npm run checks    # general rules that would have stopped past bugs
 npm run typecheck # tsc --noEmit
 ```
 
