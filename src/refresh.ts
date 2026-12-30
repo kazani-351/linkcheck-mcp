@@ -40,6 +40,7 @@ export interface FeedSource {
   // because feed_meta.last_status is served publicly at /health.
   secret?: keyof FeedSecrets;
   format?: "urlhaus-csv-online"; // default: one entry per line
+  timeoutMs?: number; // default: FETCH_TIMEOUT_MS
 }
 
 export interface FeedSecrets {
@@ -59,6 +60,7 @@ export const FEED_SOURCES: FeedSource[] = [
     kvKey: "feed:urlhaus",
     secret: "URLHAUS_AUTH_KEY",
     format: "urlhaus-csv-online",
+    timeoutMs: 90_000, // hit the 30 s default on 2026-12-30
   },
   {
     name: "HaGeZi-Shortener",
@@ -95,7 +97,7 @@ export const FEED_SOURCES: FeedSource[] = [
 ];
 
 export interface FetchFn {
-  (url: string): Promise<string>;
+  (url: string, timeoutMs?: number): Promise<string>;
 }
 
 /** A non-2xx feed response; `status` lets the refresh tell transient from permanent. */
@@ -114,8 +116,8 @@ function isTransient(e: unknown): boolean {
 
 /** Default fetcher: real network, strips comment/blank lines. Injectable so
  *  diff/write logic below can be unit-tested without hitting the internet. */
-export const defaultFetchFeedText: FetchFn = async (url: string): Promise<string> => {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+export const defaultFetchFeedText: FetchFn = async (url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string> => {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new FeedHttpError(url, res.status);
   return res.text();
 };
@@ -270,13 +272,13 @@ export async function refreshAllFeeds(
 ): Promise<RefreshOutcome[]> {
   // Retries the download only, and only a transient failure: a missing secret,
   // an unparseable 200 or a 4xx won't change on a second try.
-  const fetchWithRetry = async (url: string): Promise<string> => {
+  const fetchWithRetry = async (url: string, timeoutMs?: number): Promise<string> => {
     try {
-      return await fetchText(url);
+      return await fetchText(url, timeoutMs);
     } catch (e) {
       if (!isTransient(e)) throw e;
       await new Promise((r) => setTimeout(r, retryDelayMs));
-      return fetchText(url);
+      return fetchText(url, timeoutMs);
     }
   };
 
@@ -288,7 +290,7 @@ export async function refreshAllFeeds(
         if (!key) throw new Error(`${src.secret} secret not set (wrangler secret put ${src.secret})`);
         url = url.replace("{secret}", encodeURIComponent(key));
       }
-      const text = await fetchWithRetry(url);
+      const text = await fetchWithRetry(url, src.timeoutMs);
       const lines = src.format === "urlhaus-csv-online" ? parseUrlhausOnline(text) : parseLines(text);
       if (src.format === undefined) await refuseShrunkList(db, src, lines.length);
       return src.kind === "d1" ? refreshD1Feed(db, src, lines, now) : refreshKvFeed(db, kv, src, lines, now);
