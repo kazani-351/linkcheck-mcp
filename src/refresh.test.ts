@@ -469,6 +469,26 @@ test("retry: 404 is permanent too; 5xx, 429 and network errors are retried once"
   assert.equal(await urlhausAttempts(t, async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }), 2);
 });
 
+test("timeout: URLhaus gets 90 s on both tries, every other list keeps 30 s", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const limits = new Map<AbortSignal, number>();
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const signal = realTimeout(ms);
+    limits.set(signal, ms);
+    return signal;
+  });
+  const seen: Record<string, (number | undefined)[]> = {};
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { name } = srcFor(String(input));
+    (seen[name] ??= []).push(limits.get(init!.signal!));
+    return name === "URLhaus" ? new Response("down", { status: 503 }) : new Response("example.com\n");
+  });
+  await refreshAllFeeds(fakeD1(), fakeKv(), 1000, undefined, SECRETS, 0);
+  const expected = Object.fromEntries(FEED_SOURCES.map((s) => [s.name, s.name === "URLhaus" ? [90_000, 90_000] : [30_000]]));
+  assert.deepEqual(seen, expected);
+});
+
 test("last_ok: a success sets it to now; a failure keeps the last success instead of overwriting it", async (t) => {
   t.mock.method(console, "error", () => {});
   const db = fakeD1({ feed_meta: [{ source: "URLhaus", last_refresh: 500, last_status: "ok", entry_count: 99, last_ok: 500 }] });
