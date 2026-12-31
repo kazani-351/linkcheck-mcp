@@ -499,7 +499,7 @@ test("retry: 404 is permanent too; 5xx, 429 and network errors are retried once"
   assert.equal(await urlhausAttempts(t, async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }), 2);
 });
 
-test("timeout: URLhaus gets 90 s on both tries, every other list keeps 30 s", async (t) => {
+test("timeout: URLhaus gets 240 s on both tries, every other list keeps 30 s", async (t) => {
   t.mock.method(console, "error", () => {});
   const limits = new Map<AbortSignal, number>();
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -515,7 +515,7 @@ test("timeout: URLhaus gets 90 s on both tries, every other list keeps 30 s", as
     return name === "URLhaus" ? new Response("down", { status: 503 }) : new Response("example.com\n");
   });
   await refreshAllFeeds(fakeD1(), fakeKv(), 1000, undefined, SECRETS, 0);
-  const expected = Object.fromEntries(FEED_SOURCES.map((s) => [s.name, s.name === "URLhaus" ? [90_000, 90_000] : [30_000]]));
+  const expected = Object.fromEntries(FEED_SOURCES.map((s) => [s.name, s.name === "URLhaus" ? [240_000, 240_000] : [30_000]]));
   assert.deepEqual(seen, expected);
 });
 
