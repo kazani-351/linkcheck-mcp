@@ -69,6 +69,18 @@ test("a refresh where every URLhaus link is new fits the free plan's daily datab
   assert.ok(w.d1.rowsWritten <= 50_000, `${w.d1.rowsWritten} rows written (100,000 a day)`);
 });
 
+test("a URLhaus list bigger than one stored value can hold still loads", async () => {
+  const w = new World();
+  const long = "x".repeat(300);
+  w.lists.set("urlhaus", { body: listBody("urlhaus", 100_000).replaceAll("/f.bin", `/${long}`) }); // 32 MB of links
+  await w.refresh();
+  assert.deepEqual(w.logged, []);
+  for (const url of [LISTED_URL, `https://filler-0.test/${long}`, `https://filler-99998.test/${long}`]) {
+    assert.equal((await w.check(url)).verdict, "DANGEROUS", url.slice(0, 40));
+  }
+  assert.equal((await w.check("https://clean.test/")).verdict, "SAFE");
+});
+
 test("a small list that changes completely still loads", async () => {
   // Hundreds of rows in and out: enough to pass 100 values if a query took them all at once.
   const w = new World();

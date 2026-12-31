@@ -251,7 +251,7 @@ export function landingHtml(markSvg: string): string {
       <a href="/.well-known/mcp/server-card.json">Server card</a>
       <a href="/health">Status</a>
     </div>
-    Built by <a href="https://kazani.pages.dev">kazani</a>. Threat intel from <a href="https://urlhaus.abuse.ch">URLhaus</a> and <a href="https://github.com/hagezi/dns-blocklists">HaGeZi</a>.
+    Built by <a href="https://kazani.pages.dev">kazani</a>. Threat intel from <a href="https://urlhaus.abuse.ch">URLhaus</a> and <a href="https://gitlab.com/hagezi/mirror">HaGeZi</a>.
   </footer>
 </div>
 <script>

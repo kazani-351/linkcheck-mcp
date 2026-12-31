@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "./index.ts";
-import { _resetBlobCacheForTests, toSortedBlob } from "./feeds.ts";
+import { _resetBlobCacheForTests, partKeys, toSortedBlob, URLHAUS_PARTS } from "./feeds.ts";
 import { FEED_SOURCES } from "./refresh.ts";
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -17,6 +17,8 @@ const VT_KEY = process.env.VT_TEST_KEY; // live-gated, see virustotal.test.ts
 // real (non-production) resolve exercises every code path in checkOneUrl.
 // Every blob present (a missing one now degrades the check), filler where a test
 // doesn't care, plus the stream mode /health probes with. null = blob deleted.
+// "feed:urlhaus" stands for all of its parts; checks/ covers which part a link is in.
+const URLHAUS_KEYS = partKeys("feed:urlhaus", URLHAUS_PARTS);
 function blobKv(overrides: Record<string, string | null> = {}) {
   const store: Record<string, string | null> = {
     "feed:urlhaus": toSortedBlob(["https://filler.invalid/"]),
@@ -25,6 +27,8 @@ function blobKv(overrides: Record<string, string | null> = {}) {
     "feed:entropy-nrd": toSortedBlob(["filler.invalid"]),
     ...overrides,
   };
+  for (const k of URLHAUS_KEYS) store[k] = store["feed:urlhaus"];
+  delete store["feed:urlhaus"];
   return {
     async get(key: string, opts?: { type: "stream" }) {
       const v = store[key] ?? null;
@@ -181,7 +185,7 @@ test("/health returns ok without auth", async () => {
   assert.equal(res.status, 200);
   const body = await res.json() as { status: string; blobs: Record<string, string> };
   assert.equal(body.status, "ok");
-  assert.deepEqual(Object.values(body.blobs), ["ok", "ok", "ok", "ok"]);
+  assert.deepEqual(Object.values(body.blobs), Array(3 + URLHAUS_PARTS).fill("ok"));
 });
 
 test("/health says degraded and names the blob when feed:urlhaus is missing", async () => {
@@ -189,7 +193,7 @@ test("/health says degraded and names the blob when feed:urlhaus is missing", as
   const res = await worker.fetch(new Request("http://localhost/health"), env, ctx);
   const body = await res.json() as { status: string; blobs: Record<string, string> };
   assert.equal(body.status, "degraded");
-  assert.equal(body.blobs["feed:urlhaus"], "missing");
+  for (const k of URLHAUS_KEYS) assert.equal(body.blobs[k], "missing");
   assert.equal(body.blobs["feed:tif-domains"], "ok");
 });
 
@@ -205,7 +209,7 @@ test("/health says degraded when a feed's last refresh failed, even though its o
   assert.equal(res.status, 200);
   const body = await res.json() as { status: string; blobs: Record<string, string> };
   assert.equal(body.status, "degraded");
-  assert.deepEqual(Object.values(body.blobs), ["ok", "ok", "ok", "ok"]); // blobs fine: only feed_meta caught it
+  assert.deepEqual(Object.values(body.blobs), Array(3 + URLHAUS_PARTS).fill("ok")); // blobs fine: only feed_meta caught it
 });
 
 test("/health says degraded when feed_meta can't be read", async () => {

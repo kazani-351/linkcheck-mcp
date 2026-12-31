@@ -7,6 +7,9 @@ import {
   lookupInBlob,
   lookupDomainInBlob,
   lookupFirstInBlob,
+  lookupFirstInParts,
+  partKey,
+  partKeys,
   probeBlob,
   _resetBlobCacheForTests,
   toSortedBlob,
@@ -190,6 +193,25 @@ test("lookupFirstInBlob: returns the first listed value, in caller order", async
     source: "URLhaus",
   });
   assert.equal(await lookupFirstInBlob(kv, "feed:urlhaus", ["https://x.example/"], "URLhaus"), null);
+});
+
+test("lookupFirstInParts: first listed value in caller order; a missing part throws unless there is a hit", async () => {
+  const urls = Array.from({ length: 40 }, (_, i) => `https://u${i}.example/`);
+  const store: Record<string, string> = {};
+  for (const k of partKeys("k", 4)) store[k] = toSortedBlob(urls.filter((u) => partKey("k", 4, u) === k));
+  const look = (values: string[]) => {
+    _resetBlobCacheForTests();
+    return lookupFirstInParts(fakeKv(store), "k", 4, values, "URLhaus");
+  };
+  for (const u of urls) assert.equal((await look([u]))?.matchedValue, u);
+  assert.equal((await look(["https://no.example/", urls[7], urls[3]]))?.matchedValue, urls[7]);
+  assert.equal(await look(["https://no.example/"]), null);
+
+  delete store[partKey("k", 4, urls[0])];
+  const elsewhere = urls.find((u) => partKey("k", 4, u) !== partKey("k", 4, urls[0]))!;
+  assert.equal((await look([urls[0], elsewhere]))?.matchedValue, elsewhere);
+  await assert.rejects(look(["https://no.example/"]), /missing/);
+  _resetBlobCacheForTests();
 });
 
 test("probeBlob: reads only the head, across chunk splits, and names the problem", async () => {

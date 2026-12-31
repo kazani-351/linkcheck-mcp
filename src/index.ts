@@ -12,8 +12,9 @@ import {
   lookupTld,
   lookupDomainInBlob,
   lookupInBlob,
-  lookupFirstInBlob,
+  lookupFirstInParts,
   probeBlob,
+  URLHAUS_PARTS,
   type FeedHit,
   type MinimalD1,
   type StreamKV,
@@ -23,7 +24,7 @@ import {
 import { computeVerdict, type Verdict } from "./scorer.ts";
 import { checkVirusTotal } from "./virustotal.ts";
 import { checkJev } from "./jev.ts";
-import { refreshAllFeeds, FEED_SOURCES, staleFeeds, type FeedMetaRow } from "./refresh.ts";
+import { refreshAllFeeds, FEED_SOURCES, kvKeysOf, staleFeeds, type FeedMetaRow } from "./refresh.ts";
 import { landingHtml, SERVER_CARD_JSON, LINK_HEADER, LLMS_TXT } from "./landing.ts";
 import { VERSION, PROD_ORIGIN } from "./meta.ts";
 import { LOGO_SVG, MARK_SVG, OG_PNG_B64, APPLE_ICON_PNG_B64, ICON_256_PNG_B64 } from "./brand-assets.ts";
@@ -170,7 +171,7 @@ async function checkOneUrl(url: string, env: Env, useVirusTotal = true) {
     const urlhausCandidates = [...new Set([resolved.inputUrl, ...resolved.chain, resolved.finalUrl].flatMap(sameUrlForms))];
 
     const [exactUrlHit, shortenerHit, tldHit, tifDomainHit, nrdHit, dns] = await Promise.all([
-      blobLookup("URLhaus", degraded, (src) => lookupFirstInBlob(kv, "feed:urlhaus", urlhausCandidates, src)),
+      blobLookup("URLhaus", degraded, (src) => lookupFirstInParts(kv, "feed:urlhaus", URLHAUS_PARTS, urlhausCandidates, src)),
       lookupDomain(db, hostname),
       lookupTld(db, hostname),
       blobLookup("HaGeZi-TIF-domains", degraded, (src) => lookupDomainInBlob(kv, "feed:tif-domains", hostname, src)),
@@ -548,7 +549,7 @@ async function feedStaleness(db: MinimalD1): Promise<string[]> {
 }
 
 // Every KV-tier feed the refresh writes, so a new one can't be missed here.
-const BLOB_KEYS = FEED_SOURCES.flatMap((s) => (s.kind === "kv" && s.kvKey ? [s.kvKey] : []));
+const BLOB_KEYS = FEED_SOURCES.flatMap(kvKeysOf);
 
 // /health is public and each probe is a KV read, which shares the free 100K/day
 // read quota with the feed lookups. Cached per isolate (and per binding, so tests

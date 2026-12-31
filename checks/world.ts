@@ -16,7 +16,7 @@ export const LISTS = {
   tlds: { match: "spam-tlds", listed: "badtld" },
   domains: { match: "tif.mini", listed: "listed-domain.test" },
   ips: { match: "ips/tif", listed: "203.0.113.66" },
-  nrd: { match: "/nrd/", listed: "random-new.test" },
+  nrd: { match: "dga7", listed: "random-new.test" },
 } as const;
 export type ListName = keyof typeof LISTS;
 
@@ -92,7 +92,11 @@ export class World {
         const v = this.kv.get(key) ?? null;
         return opts?.type === "stream" && v !== null ? new Blob([v]).stream() : v;
       },
-      put: async (key: string, value: string) => void this.kv.set(key, value),
+      put: async (key: string, value: string) => {
+        const size = Buffer.byteLength(value);
+        if (size > 26_214_400) throw new Error(`KV PUT failed: 413 Value length of ${size} exceeds limit of 26214400.`);
+        this.kv.set(key, value);
+      },
     };
   }
 
@@ -109,6 +113,7 @@ export class World {
     }
     if (!exists(new URL(url).hostname)) throw new TypeError("fetch failed");
     if (url.includes("virustotal.com") || url.includes("typesafe.ai")) return new Response("{}", { status: this.paidStatus });
+    if (url.includes("githubusercontent.com/hagezi/")) return new Response("404: Not Found", { status: 404 }); // gone since 2026-12-31
     const list = /abuse\.ch|hagezi/.test(url) && (Object.keys(LISTS) as ListName[]).find((n) => url.includes(LISTS[n].match));
     const site = list ? this.lists.get(list) : this.sites.get(url);
     const r: Reply = typeof site === "function" ? site(method) : (site ?? {});

@@ -108,12 +108,12 @@ D1 "linkcheck-mcp-feeds" ── feed_domains/shortener-only
    (9,815), feed_tlds (445), feed_meta (all 6 feeds' freshness)
 KV "linkcheck-mcp-cache" ── feed:tif-domains (166,569, 3.0MB blob),
    feed:tif-ips (62,236, 0.9MB), feed:entropy-nrd (582,153, 13.8MB),
-   feed:urlhaus (exact URLs, 60K+; moved from D1 2026-10-25) —
-   one PUT per refresh; verdict:<hash> cache keys land here too [NOT YET BUILT]
+   feed:urlhaus:1of4 … 4of4 (exact URLs, 255K on 2026-12-28; moved
+   from D1 2026-10-25, split 2026-12-31, §20 #23) — one PUT per value; verdict:<hash> cache keys land here too [NOT YET BUILT]
 Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
    diffed (added/removed only, chunked at 40 rows/statement — D1's real
    bound-parameter ceiling is 100, not SQLite's 999 default); KV feeds
-   full-overwrite (one PUT). Promise.allSettled isolates failures per
+   full-overwrite (one PUT per value). Promise.allSettled isolates failures per
    source; feed_meta records "error: <msg>" rather than silently
    skipping a dead upstream. POST /admin/refresh-feeds (bearer-gated,
    same token) triggers it manually — needed because wrangler dev can't
@@ -134,7 +134,7 @@ Cron Trigger (17 6 * * * daily) — refresh.ts: BUILT + live. D1 feeds
 
 **Tier 1 — small feeds → D1 row-per-entry** (all comfortably under the ~100k-writes/day ceiling, confirmed by real download):
 - `feed_domains(domain TEXT PRIMARY KEY, source TEXT)` — **HaGeZi URL-Shortener domains only** (9,815 rows). *(Originally drafted to also hold TIF/NRD — moved out once real sizes were known; see Tier 2.)*
-- ~~`feed_urls_exact`~~ — URLhaus moved to KV blob `feed:urlhaus` (2026-10-25): the `recent.csv` switch grew it to 60K+ URLs, and its first diff used 76% of the 100K/day row-write budget. Table left in place, unread.
+- ~~`feed_urls_exact`~~ — URLhaus moved to KV blob `feed:urlhaus` (2026-10-25): the `recent.csv` switch grew it to 60K+ URLs, and its first diff used 76% of the 100K/day row-write budget. Table left in place, unread. Split into 4 values on 2026-12-31 (§20 #23).
 - `feed_tlds(tld TEXT PRIMARY KEY, source TEXT)` — HaGeZi Most-Abused-TLDs (445 rows). New table, not in the original draft — abused-TLD is a suffix match, a different shape than domain matching.
 - `feed_meta(source TEXT PRIMARY KEY, last_refresh INTEGER, last_status TEXT, entry_count INTEGER, last_ok INTEGER)` — freshness + observability, covers **all six** feeds (both tiers), surfaced at `/health`. `last_refresh` is the last attempt; `last_ok` is the last success (migration 0004).
 - ~~`feed_ips`~~ — dropped (migration 0003); superseded by Tier 2.
@@ -351,7 +351,7 @@ Shortlist: `linkcheck-mcp` · `unfurl` · `saferesolve` · `urlens` (reuses a pa
 | Stale feeds | serve + surface age | silent-stale; hard-fail (infra hiccup kills tool) |
 | QR | model decodes (doc) | server-side decode (image dep + SSRF) |
 | Cert/DNS-deep | out | awkward in Workers / weak signal / low ROI |
-| Large-feed storage | One KV blob per feed, in-memory Set, module-scope cache | D1 row-per-entry (original plan — real sizes made it infeasible: 166K/62K/582K rows vs ~100K/day ceiling) |
+| Large-feed storage | One KV blob per feed (URLhaus: 4, §20 #23), in-memory Set, module-scope cache | D1 row-per-entry (original plan — real sizes made it infeasible: 166K/62K/582K rows vs ~100K/day ceiling) |
 | IP resolution | DNS-over-HTTPS via fetch() to cloudflare-dns.com | node:dns (unavailable in Workers without extra compat surface); assuming "free" from SSRF guard (wrong — guard never resolves domains) |
 | Abused-TLD storage | New `feed_tlds` table, suffix match | Reusing `feed_domains` (wrong shape — TLDs aren't domains, suffix match ≠ parent-label walk) |
 
@@ -397,4 +397,5 @@ Plus one scope-*reducing* correction: the **SSRF guard was over-built for the Wo
 20. **A cron refresh writes new KV data from a different Worker isolate than the ones serving live requests — there is no cross-isolate cache-invalidation signal available to application code.** The module-scope blob `Set` cache (added in Slice 6 as a plain "load once per isolate" cache, no expiry) would have made a refresh invisible to already-warm isolates for however long they stayed alive. Added a 15-minute TTL as part of building the refresh feature — not a separate fix, but a real correctness requirement for the feature to actually do what it claims. Verified deterministically with Node's built-in `t.mock.timers` (mocking `Date`) rather than left untested for being awkward to test with real wall-clock waits: within-TTL cache hit, past-TTL refetch, refetch correctly observes a same-key value change (simulating the cron-writes/isolate-reads split).
 21. **A missing or empty KV blob read as an empty feed — "not listed" — so losing a feed silently turned its matches into SAFE (open since 2026-10-25, fixed 2026-10-26).** `toBlobIndex(null)` returned an empty `Set`. Now a missing, empty or headerless blob rejects; `checkOneUrl` turns that into a `degraded[]` entry naming the feed (verdict at least SUSPICIOUS), and `/health` probes each blob from its first bytes (`blobs`, top-level `status: "degraded"`). The headerless-blob Set fallback was deleted: every blob has carried `#sorted-v1` since 2026-10-24, so a headerless one is corrupt, not legacy.
 22. **URLhaus was matched against the final URL only, so a listed link that redirects never hit (found 2026-10-26).** 27,123 of 74,926 URLhaus entries (36%) are `github.com/.../releases/download/...` links, which GitHub always 302s to `release-assets.githubusercontent.com`; a live listed one came back SUSPICIOUS with no URLhaus signal. Now the input URL and every chain hop are looked up (first hit wins, one blob load).
+23. **URLhaus outgrew one KV value, and HaGeZi's GitHub account disappeared (both found 2026-12-31).** The export went from 74,927 online URLs (2026-10-26) to 255,460 (2026-12-28, the last list that fit), and the 2026-12-31 refresh failed with `413 Value length of 28056483 exceeds limit of 26214400`. Now the list is spread over 4 keys by a hash of the URL. The same URL always goes to the same part, so a refresh that stops halfway can't hide an entry that is in both the old and the new list. A check reads all 4, so one missing part degrades every link, as one missing blob did. On the same day all five HaGeZi downloads returned 404; they now come from `gitlab.com/hagezi/mirror`, which HaGeZi's README names as an official mirror.
 ```

@@ -67,7 +67,7 @@ Inspired by the Android app [URLCheck](https://github.com/TrianguloY/URLCheck), 
 Cloudflare Worker · stateless `createMcpHandler` (MCP SDK v2) · D1 (small feeds) + KV (large feeds) · daily Cron Trigger for feed refresh.
 
 ## Feed refresh
-Threat feeds refresh daily via a Cloudflare Cron Trigger (`17 6 * * *` UTC). Small feeds (HaGeZi Shortener/Abused-TLD, in D1) are diffed — only added/removed rows are written, chunked to stay under D1's 100-bound-parameter-per-query limit. Large feeds (URLhaus, HaGeZi TIF-domains/TIF-IPs/Entropy-NRD, all in KV) are fully overwritten each refresh — one `PUT` regardless of list size. A download that is empty, isn't a list, or lost more than half of a HaGeZi list's entries is refused and the old list stays. If a list really did shrink that much, set its `entry_count` in the `feed_meta` table to 0 to accept it. A failed source doesn't block the others; check `/health` for per-feed `last_status`/`last_refresh`.
+Threat feeds refresh daily via a Cloudflare Cron Trigger (`17 6 * * *` UTC). Small feeds (HaGeZi Shortener/Abused-TLD, in D1) are diffed — only added/removed rows are written, chunked to stay under D1's 100-bound-parameter-per-query limit. Large feeds (URLhaus, HaGeZi TIF-domains/TIF-IPs/Entropy-NRD, all in KV) are fully overwritten each refresh. One KV value holds at most 25 MiB, so URLhaus is split into 4 parts (`feed:urlhaus:1of4` and so on); the others are one `PUT` each. A download that is empty, isn't a list, or lost more than half of a HaGeZi list's entries is refused and the old list stays. If a list really did shrink that much, set its `entry_count` in the `feed_meta` table to 0 to accept it. A failed source doesn't block the others; check `/health` for per-feed `last_status`/`last_refresh`.
 
 To trigger a refresh manually (local `wrangler dev` can't fire a real cron tick on macOS < 13.5, so this is also how the refresh logic is verified against production):
 ```bash
@@ -141,7 +141,7 @@ Either way, install `skills/check-url-safety.md` to `~/.claude/skills/check-url-
 
 - Code: [MIT](LICENSE).
 - Tracker rules: a snapshot of the [ClearURLs rules](https://github.com/ClearURLs/Rules) ships in `src/data/clearurls-rules.json` under its own license, LGPL-3.0 (see `src/data/NOTICE.md`).
-- Threat intel, downloaded at runtime and not stored in this repo: [HaGeZi dns-blocklists](https://github.com/hagezi/dns-blocklists) and [HaGeZi nrd](https://github.com/hagezi/nrd) (GPL-3.0), and [URLhaus](https://urlhaus.abuse.ch/) under the [abuse.ch terms](https://abuse.ch/terms-of-use/).
+- Threat intel, downloaded at runtime and not stored in this repo: [HaGeZi's blocklists](https://gitlab.com/hagezi/mirror) from their official GitLab mirror (GPL-3.0), and [URLhaus](https://urlhaus.abuse.ch/) under the [abuse.ch terms](https://abuse.ch/terms-of-use/).
 - Optional: [VirusTotal](https://www.virustotal.com/), owner requests only.
 - Design inspiration: [URLCheck](https://github.com/TrianguloY/URLCheck) (CC BY 4.0).
 
