@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { refreshAllFeeds, FEED_SOURCES, FeedHttpError, type FetchFn } from "./refresh.ts";
-import type { WritableD1, WritableKV } from "./feeds.ts";
+import { lookupFirstInParts, partKeys, URLHAUS_PARTS, _resetBlobCacheForTests, type WritableD1, type WritableKV } from "./feeds.ts";
+
+const URLHAUS_KEYS = partKeys("feed:urlhaus", URLHAUS_PARTS);
 
 // In-memory fake that understands the exact SQL shapes refresh.ts issues —
 // real diff/write semantics, not a generic SQL engine (mirrors the fakeDb
@@ -266,7 +268,8 @@ test("URLhaus: fetches the keyed export and stores only ONLINE urls (quoted comm
   assert.equal(outcome.status, "ok");
   assert.equal(outcome.entryCount, 2);
   assert.ok(seen.includes("https://urlhaus-api.abuse.ch/v2/files/exports/test%2Bkey%2F123/recent.csv"));
-  assert.equal(kv.store.get("feed:urlhaus"), '#sorted-v1\nhttp://bad.example/a.exe\nhttp://bad.example/x?a=1,b="q"');
+  const stored = URLHAUS_KEYS.flatMap((k) => kv.store.get(k)!.split("\n").slice(1).filter(Boolean));
+  assert.deepEqual(stored.sort(), ["http://bad.example/a.exe", 'http://bad.example/x?a=1,b="q"']);
 });
 
 test("URLhaus: missing URLHAUS_AUTH_KEY is a loud error, no fetch, other feeds unaffected", async () => {
@@ -304,13 +307,40 @@ test("URLhaus: the key never reaches feed_meta or the returned error (public via
 test("URLhaus: a 200 that isn't the export, or has no online rows, is an error and keeps the existing blob", async () => {
   for (const body of ['{"query_status":"unknown_auth_key"}', URLHAUS_CSV.replace(/"online"/g, '"offline"')]) {
     const db = fakeD1();
-    const kv = fakeKv({ "feed:urlhaus": "#sorted-v1\nhttp://kept.example/" });
+    const kept = Object.fromEntries(URLHAUS_KEYS.map((k) => [k, "#sorted-v1\nhttp://kept.example/"]));
+    const kv = fakeKv(kept);
     const fetchText: FetchFn = async (url) => (srcFor(url).name === "URLhaus" ? body : "example.com\n");
     const results = await refreshAllFeeds(db, kv, 1000, fetchText, SECRETS);
     const outcome = results.find((r) => r.source === "URLhaus")!;
     assert.equal(outcome.status, "error");
-    assert.equal(kv.store.get("feed:urlhaus"), "#sorted-v1\nhttp://kept.example/", "existing blob must not be wiped");
+    for (const k of URLHAUS_KEYS) assert.equal(kv.store.get(k), kept[k], "existing blob must not be wiped");
   }
+});
+
+test("URLhaus: a refresh that stops halfway hides no link that is in both lists", async () => {
+  const row = (u: string) => `"1","2026-12-31 00:00:00","${u}","online","","malware_download","","https://urlhaus.abuse.ch/","r"`;
+  // The new links sort before the shared ones and the old links after, so every shared one moves.
+  const csv = (day: string) => ["# abuse.ch URLhaus", ...Array.from({ length: 400 }, (_, i) => row(i % 2 ? `http://both-${i}.example/` : `http://${day}-${i}.example/`))].join("\n");
+  const kv = fakeKv();
+  const refresh = async (day: string) =>
+    (await refreshAllFeeds(fakeD1(), kv, 1000, fetchTextFor({ URLhaus: csv(day) }), SECRETS)).find((r) => r.source === "URLhaus")!;
+  assert.equal((await refresh("z-old")).status, "ok");
+
+  const put = kv.put;
+  let left = 3;
+  kv.put = async (k, v) => {
+    if (k.startsWith("feed:urlhaus") && left-- <= 0) throw new Error("KV PUT failed");
+    return put(k, v);
+  };
+  assert.equal((await refresh("a-new")).status, "error");
+  const all = URLHAUS_KEYS.map((k) => kv.store.get(k)!).join("\n");
+  assert.ok(all.includes("a-new-") && all.includes("z-old-"), "the parts should be a mix of both days");
+
+  _resetBlobCacheForTests();
+  for (let i = 1; i < 400; i += 2) {
+    assert.ok(await lookupFirstInParts(kv, "feed:urlhaus", URLHAUS_PARTS, [`http://both-${i}.example/`], "URLhaus"), `both-${i}`);
+  }
+  _resetBlobCacheForTests();
 });
 
 // A 200 with the wrong body must not replace a good list: every domain that was

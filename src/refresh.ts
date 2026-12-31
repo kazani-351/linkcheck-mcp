@@ -4,10 +4,10 @@
 //     (INSERT the added, DELETE the removed) — a full replace would blow the
 //     ~100k-writes/day free-tier ceiling on repeated runs even though each
 //     individual feed is small.
-//   - KV (large feeds): one full-blob overwrite per refresh — a single PUT is
+//   - KV (large feeds): a full overwrite per refresh — a PUT (four for URLhaus) is
 //     cheap regardless of list size, and diffing 166K-582K entries in a Worker
 //     just to save one KV write isn't worth the complexity (SPEC §6).
-import { toSortedBlob, type WritableD1, type WritableKV } from "./feeds.ts";
+import { partKey, partKeys, toSortedBlob, URLHAUS_PARTS, type WritableD1, type WritableKV } from "./feeds.ts";
 
 const FETCH_TIMEOUT_MS = 30_000;
 // The cron runs once a day, so a single blip upstream would leave a feed a full
@@ -35,6 +35,7 @@ export interface FeedSource {
   table?: "feed_domains" | "feed_tlds"; // d1 only
   column?: "domain" | "tld"; // d1 only
   kvKey?: string; // kv only
+  parts?: number; // kv only: split over this many values, for a list too big for one
   // Keyed sources: the URL holds "{secret}", filled in at fetch time from this
   // Worker secret. Never inlined here, and scrubbed from every error message,
   // because feed_meta.last_status is served publicly at /health.
@@ -47,6 +48,10 @@ export interface FeedSecrets {
   URLHAUS_AUTH_KEY?: string;
 }
 
+// GitLab, not GitHub: the hagezi GitHub account answered 404 on 2026-12-31. HaGeZi's
+// README lists this as an official mirror, updated once a day.
+const HAGEZI = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists";
+
 export const FEED_SOURCES: FeedSource[] = [
   // abuse.ch retired /downloads/ (HTTP 410, 2026-10-24); exports now need a free
   // Auth-Key. recent.csv = URLs added in the last 30 days; we keep only "online".
@@ -58,39 +63,40 @@ export const FEED_SOURCES: FeedSource[] = [
     url: "https://urlhaus-api.abuse.ch/v2/files/exports/{secret}/recent.csv",
     kind: "kv",
     kvKey: "feed:urlhaus",
+    parts: URLHAUS_PARTS,
     secret: "URLHAUS_AUTH_KEY",
     format: "urlhaus-csv-online",
     timeoutMs: 90_000, // hit the 30 s default on 2026-12-30
   },
   {
     name: "HaGeZi-Shortener",
-    url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/urlshortener-onlydomains.txt",
+    url: `${HAGEZI}/wildcard/urlshortener-onlydomains.txt`,
     kind: "d1",
     table: "feed_domains",
     column: "domain",
   },
   {
     name: "HaGeZi-AbusedTLD",
-    url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/spam-tlds-onlydomains.txt",
+    url: `${HAGEZI}/wildcard/spam-tlds-onlydomains.txt`,
     kind: "d1",
     table: "feed_tlds",
     column: "tld",
   },
   {
     name: "HaGeZi-TIF-domains",
-    url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt",
+    url: `${HAGEZI}/wildcard/tif.mini-onlydomains.txt`,
     kind: "kv",
     kvKey: "feed:tif-domains",
   },
   {
     name: "HaGeZi-TIF-ips",
-    url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt",
+    url: `${HAGEZI}/ips/tif.txt`,
     kind: "kv",
     kvKey: "feed:tif-ips",
   },
   {
     name: "HaGeZi-Entropy-NRD-7d",
-    url: "https://raw.githubusercontent.com/hagezi/nrd/main/domains/dga7.txt",
+    url: `${HAGEZI}/domains/dga7.txt`,
     kind: "kv",
     kvKey: "feed:entropy-nrd",
   },
@@ -238,9 +244,17 @@ async function refreshD1Feed(db: WritableD1, src: FeedSource, freshLines: string
   return { source: src.name, status: "ok", entryCount: fresh.size, added: added.length, removed: removed.length };
 }
 
-/** Large feeds: one full-blob overwrite, no diff (SPEC §6). */
+/** Every KV key a feed is stored under. */
+export const kvKeysOf = (src: FeedSource): string[] =>
+  !src.kvKey ? [] : src.parts ? partKeys(src.kvKey, src.parts) : [src.kvKey];
+
+/** Large feeds: full overwrite, no diff (SPEC §6). */
 async function refreshKvFeed(db: WritableD1, kv: WritableKV, src: FeedSource, freshLines: string[], now: number): Promise<RefreshOutcome> {
-  await kv.put(src.kvKey!, toSortedBlob(freshLines));
+  if (src.parts) {
+    const byKey = new Map(kvKeysOf(src).map((k): [string, string[]] => [k, []]));
+    for (const l of freshLines) byKey.get(partKey(src.kvKey!, src.parts, l))!.push(l);
+    for (const [key, lines] of byKey) await kv.put(key, toSortedBlob(lines));
+  } else await kv.put(src.kvKey!, toSortedBlob(freshLines));
   await db
     .prepare("INSERT OR REPLACE INTO feed_meta (source, last_refresh, last_status, entry_count, last_ok) VALUES (?, ?, 'ok', ?, ?)")
     .bind(src.name, now, freshLines.length, now)

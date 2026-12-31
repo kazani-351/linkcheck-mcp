@@ -101,7 +101,8 @@ export async function lookupTld(db: MinimalD1, hostname: string): Promise<FeedHi
 // TIF domains (166K), TIF-IPs (62K), Entropy-NRD/DGA (582K) and URLhaus exact
 // URLs (60K+; exact-match only, SPEC §6/§8 precision split) don't fit D1's
 // row-write budget as one-row-per-entry tables. Each is stored as ONE KV value
-// (newline-joined) — a single PUT per refresh regardless of list size.
+// (newline-joined) — a single PUT per refresh regardless of list size. URLhaus is
+// the exception: it is split into URLHAUS_PARTS values.
 // Blobs are written SORTED behind a header line and looked up by binary search
 // over the raw string, with no parse. Building a Set from them cost ~650 ms CPU
 // per cold isolate against Free's 10 ms, so ~1 in 10 requests died with
@@ -218,6 +219,37 @@ export async function lookupFirstInBlob(kv: MinimalKV, blobKey: string, values: 
   const set = await loadBlobSet(kv, blobKey);
   const hit = values.find((v) => set.has(v));
   return hit === undefined ? null : { matchedValue: hit, source };
+}
+
+/** URLhaus outgrew Cloudflare's 25 MiB limit for one KV value (28 MB on 2026-12-31),
+ *  so its entries are spread over this many. */
+export const URLHAUS_PARTS = 4;
+
+/** The key of the part that holds `value`. FNV-1a, so an entry is in the same part
+ *  after every refresh: a refresh that stops halfway leaves some parts older, but no
+ *  entry in the wrong one. The count is in the key, so changing it can't mix layouts. */
+export function partKey(blobKey: string, parts: number, value: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) h = Math.imul(h ^ value.charCodeAt(i), 0x01000193);
+  return nameOfPart(blobKey, parts, (h >>> 0) % parts);
+}
+
+const nameOfPart = (blobKey: string, parts: number, i: number) => `${blobKey}:${i + 1}of${parts}`;
+
+export const partKeys = (blobKey: string, parts: number): string[] =>
+  Array.from({ length: parts }, (_, i) => nameOfPart(blobKey, parts, i));
+
+/** lookupFirstInBlob for a list stored in parts. Reads all of them, so a list with one
+ *  part missing is a broken list for every link, not only for the links in that part.
+ *  A hit still counts when another part can't be read; with no hit, that failure throws. */
+export async function lookupFirstInParts(kv: MinimalKV, blobKey: string, parts: number, values: string[], source: string): Promise<FeedHit | null> {
+  const tries = await Promise.allSettled(partKeys(blobKey, parts).map((k) => lookupFirstInBlob(kv, k, values, source)));
+  const found = tries.map((t) => (t.status === "fulfilled" ? t.value?.matchedValue : undefined));
+  const hit = values.find((v) => found.includes(v));
+  if (hit !== undefined) return { matchedValue: hit, source };
+  const failed = tries.find((t) => t.status === "rejected");
+  if (failed) throw failed.reason;
+  return null;
 }
 
 export const lookupInBlob = (kv: MinimalKV, blobKey: string, value: string, source: string) =>
