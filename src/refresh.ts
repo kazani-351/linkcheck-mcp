@@ -57,7 +57,8 @@ export const FEED_SOURCES: FeedSource[] = [
   // Auth-Key. recent.csv = URLs added in the last 30 days; we keep only "online".
   // KV, not D1: the switch to recent.csv made a ~34K-row diff (2 rows_written
   // each, PK index) that hit 76% of the free 100K/day and died at the
-  // 1,000-subrequest cap mid-run (2026-10-25). A blob is one PUT at any size.
+  // 1,000-subrequest cap mid-run (2026-10-25). KV takes a PUT
+  // per value, but a value stops at 25 MiB, hence `parts`.
   {
     name: "URLhaus",
     url: "https://urlhaus-api.abuse.ch/v2/files/exports/{secret}/recent.csv",

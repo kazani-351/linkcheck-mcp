@@ -113,6 +113,7 @@ export class World {
     }
     if (!exists(new URL(url).hostname)) throw new TypeError("fetch failed");
     if (url.includes("virustotal.com") || url.includes("typesafe.ai")) return new Response("{}", { status: this.paidStatus });
+    if (url.includes("githubusercontent.com/hagezi/")) return new Response("404: Not Found", { status: 404 }); // gone since 2026-12-31
     const list = /abuse\.ch|hagezi/.test(url) && (Object.keys(LISTS) as ListName[]).find((n) => url.includes(LISTS[n].match));
     const site = list ? this.lists.get(list) : this.sites.get(url);
     const r: Reply = typeof site === "function" ? site(method) : (site ?? {});
