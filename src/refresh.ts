@@ -67,7 +67,9 @@ export const FEED_SOURCES: FeedSource[] = [
     parts: URLHAUS_PARTS,
     secret: "URLHAUS_AUTH_KEY",
     format: "urlhaus-csv-online",
-    timeoutMs: 90_000, // hit the 30 s default on 2026-12-30
+    // Its download speed varies: two tries of 90 s each ran out on 2026-12-31, hours after
+    // one made it. Two tries of 240 s still fit the cron's 15 minutes.
+    timeoutMs: 240_000,
   },
   {
     name: "HaGeZi-Shortener",
